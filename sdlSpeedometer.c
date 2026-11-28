@@ -35,7 +35,6 @@
 #include <libswscale/swscale.h>
 #include <linux/videodev2.h>
 #include <libavutil/log.h>
-#include <stdbool.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <sys/types.h>
@@ -6314,6 +6313,13 @@ static int doCamera(sdl2_app *sdlApp)
         {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "Failed to open RTSP %s stream %s... retrying %d", sdlApp->conf->cam_url, proto[toggle], running);
+
+            Uint64 now = SDL_GetTicks64();
+            if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
+                sd_notify(0, "WATCHDOG=1");
+                sdlApp->conf->last_watchdog_tick = now;
+            }
+
             SDL_Delay(1000);
             av_dict_free(&opts);
             running--;
@@ -6718,6 +6724,13 @@ static int doCamera(sdl2_app *sdlApp)
 
                         SDL_UnlockMutex(rtsp_audio.mutex);
                     }
+
+                    Uint64 now = SDL_GetTicks64();
+                    if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
+                        sd_notify(0, "WATCHDOG=1");
+                        sdlApp->conf->last_watchdog_tick = now;
+                    }
+
                 }
             }
 
@@ -6725,6 +6738,13 @@ static int doCamera(sdl2_app *sdlApp)
         }
 
         avformat_close_input(&fmt);
+
+        Uint64 now = SDL_GetTicks64();
+        if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
+            sd_notify(0, "WATCHDOG=1");
+            sdlApp->conf->last_watchdog_tick = now;
+        }
+
         SDL_Delay(1000);
     }
 
