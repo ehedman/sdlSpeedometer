@@ -536,6 +536,8 @@ char *scan_directorys(const int indx, const char *base_path)
 
     if (indx == -1) {   // Release all allocated dirs
 
+        if (n <= 0) return NULL;
+
         for (int i = 0; i < n; i++) {
             if (dirs[i] != NULL)
                 free(dirs[i]);
@@ -604,7 +606,9 @@ int scan_directory(const char *base_path_next, CoverList *list)
         if (!strlen(start_base_path)) {
             strncpy(start_base_path, base_path_next, sizeof(start_base_path));
         }
-        (void)scan_directorys(level, base_path_next);
+        if (scan_directorys(level, base_path_next) == NULL) {
+            return -1;
+        }
         snprintf(base_path, sizeof(base_path), "%s", base_path_next);
         dir = opendir(base_path);
     }
