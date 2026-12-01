@@ -9,6 +9,8 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#define WATCHDOG_INTERVAL_MS 4000
+
 #include <sqlite3.h>
 #ifdef HAS_SMBUS_H
 #include <i2c/smbus.h>
@@ -67,7 +69,7 @@
 #define RMAX_FILENAME 256
 #define RMAX_FILES 256
 #define RVISIBLE_FILES 5
-#define MVISIBLE_FILES 8
+#define MVISIBLE_FILES 7
 
 // See: BerryIMU/compass_tutorial03_calibration
 // Defaults if db fails
@@ -159,6 +161,7 @@ typedef struct {
     int rwfilez;
     int jumpf;
     calibration calib;
+    Uint64 last_watchdog_tick;
     void *sdlApp;
     audUserd *udata;
 } configuration;
@@ -328,6 +331,7 @@ typedef struct {
 typedef struct {
     char **paths;
     size_t count;
+    size_t index;
     SDL_Texture **cover;
     SDL_Renderer *renderer;
 } CoverList;
@@ -366,7 +370,8 @@ extern void load_files(rFileOpts *df_opts);
 extern float to_radians(float degrees);
 extern float to_degrees(float radians);
 extern float normalize_degrees(float deg);
-Vector2D nav_to_vector(float course_deg, float speed);
+extern Vector2D nav_to_vector(float course_deg, float speed);
+extern char *scan_directorys(const int indx, const char *base_path);
 
 extern void draw_textc(SDL_Renderer *r, TTF_Font *font, const char *txt,
     int x, int y, int l, SDL_Color c);
@@ -389,7 +394,5 @@ extern void draw_vector_arrow(SDL_Renderer* renderer, int start_x, int start_y,
 
 extern SDL_Texture* renderText(SDL_Renderer *r, TTF_Font *font, const char *msg,
     SDL_Color color, SDL_Rect *rect);
-
-
 
 #endif /* SPEEDOMETER_H */

@@ -13,6 +13,9 @@
 
 #define RTSP_RING_SIZE  131072
 
+#define IFO_PROVIDER_ID_OFFSET 0x40
+#define IFO_PROVIDER_ID_LEN    32
+
 /* -------------------------------------------------- */
 /* Commands                                           */
 /* -------------------------------------------------- */
@@ -99,9 +102,10 @@ typedef struct
     int index;
     int active;
     int paused;
-    int seq_track_no[80];
+    int track_no[80];
     float s_duration;
     char **files;
+    char **titles;
     char *path;
     char *apath;
     char title[80];
@@ -114,6 +118,14 @@ typedef struct
     char duration[80];
     char comment[80];
 } Playlist;
+
+typedef struct {
+    char *filename;
+    char *title;
+    int track_no;
+    int seq_track_no;
+    int maxb;
+} TrackItem;
 
 #define RTSP_RING_SIZE  131072
 
@@ -153,6 +165,14 @@ typedef struct
 
 } AudioProps;
 
+typedef struct {
+    uint8_t *pixels;  // RGBA32 pixel buffer
+    int width;
+    int height;
+    int pitch;        // Bytes per row
+} AlbumArt;
+
+
 extern void player_init(AudioProps *propps);
 extern void audio_callback(void *userdata, Uint8 *stream, int len);
 extern int control_thread(void *arg);
@@ -176,5 +196,7 @@ extern DecoderJob *job;
 extern DecoderJob *g_current_job;
 extern SDL_mutex *g_job_mutex;
 extern VideoRenderer vr;
+extern SDL_Texture *getEmbeddedArt(SDL_Renderer *renderer);
+extern void freeEmbeddedArt(void);
 
 #endif /* FPLAYSPEEDOMETER_H */
