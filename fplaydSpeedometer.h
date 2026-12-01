@@ -13,6 +13,9 @@
 
 #define RTSP_RING_SIZE  131072
 
+#define IFO_PROVIDER_ID_OFFSET 0x40
+#define IFO_PROVIDER_ID_LEN    32
+
 /* -------------------------------------------------- */
 /* Commands                                           */
 /* -------------------------------------------------- */
@@ -120,6 +123,7 @@ typedef struct {
     char *filename;
     char *title;
     int track_no;
+    int seq_track_no;
     int maxb;
 } TrackItem;
 

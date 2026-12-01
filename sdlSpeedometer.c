@@ -3069,7 +3069,7 @@ static int doMedia(sdl2_app *sdlApp)
         }
 
         static int last_item_y;
-        const int irow_height = 24; 
+        const int irow_height = 26;
         if (scrl_offset >= sdlApp->conf->playlist.count) {scrl_offset = 0;}
 
         if (!fullScr) {
@@ -3078,12 +3078,12 @@ static int doMedia(sdl2_app *sdlApp)
             for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++)
             {
                 int item_y = 40 + (i * irow_height);
-                sliderR.h = item_y - 18;
+                sliderR.h = item_y - 16;
                 // Save clickable area for the file
                 file_click_areas[i].x = 50;
                 file_click_areas[i].y = last_item_y = item_y;
                 file_click_areas[i].w = 400;
-                file_click_areas[i].h = 22;
+                file_click_areas[i].h = 24;
 
                 // Highlight the row faintly to indicate that it is interactive.
                 SDL_SetRenderDrawColor(sdlApp->renderer, 45, 45, 45, 255);
@@ -3201,6 +3201,8 @@ static int doMedia(sdl2_app *sdlApp)
                 if (get_audio_clock() > 0.2f)   // Only when playing something
                 {
                     if (strlen(sdlApp->conf->playlist.title)) {
+                        sdlApp->conf->playlist.title[40] = '\0';
+                        strncat(&sdlApp->conf->playlist.title[40], "...", sizeof(sdlApp->conf->playlist.title));
                         draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.title, 60, indx, 0, color_black);
                     }
                     if (strlen(sdlApp->conf->playlist.artist)) {
@@ -3738,6 +3740,12 @@ static int doCompass(sdl2_app *sdlApp)
     int dragging = 0;
     int hideBrBar = 30;
 
+    int has_mediap = 0;
+    struct stat st;
+    if (stat(sdlApp->conf->media_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+        has_mediap = 1;
+    }
+
     SDL_SetTextureBlendMode(recordBar, SDL_BLENDMODE_BLEND);
 
     float m2f=cnmea.units==METRIC? 1.0f : 3.28084f;
@@ -3840,7 +3848,7 @@ static int doCompass(sdl2_app *sdlApp)
                     hideBrBar=0;
                     break;
                 }
-                if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer) {
+                if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer && has_mediap) {
                         if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
                        // if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
                         doBreak = 1;
@@ -4033,7 +4041,7 @@ static int doCompass(sdl2_app *sdlApp)
         SDL_RenderCopyEx(sdlApp->renderer, recordBar, NULL, &recordbarR, 0, NULL, SDL_FLIP_NONE);
         SDL_RenderCopyEx(sdlApp->renderer, i3dBar, NULL, &i3dbarR, 0, NULL, SDL_FLIP_NONE);
 
-        if (sdlApp->conf->snd_showMixer) {
+        if (sdlApp->conf->snd_showMixer && has_mediap) {
             SDL_RenderCopyEx(sdlApp->renderer, mediaBar, NULL, &mediaBarR, 0, NULL, SDL_FLIP_NONE);
         }
 

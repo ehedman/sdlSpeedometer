@@ -69,7 +69,7 @@
 #define RMAX_FILENAME 256
 #define RMAX_FILES 256
 #define RVISIBLE_FILES 5
-#define MVISIBLE_FILES 8
+#define MVISIBLE_FILES 7
 
 // See: BerryIMU/compass_tutorial03_calibration
 // Defaults if db fails

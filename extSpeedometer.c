@@ -502,9 +502,27 @@ void coverlist_free(CoverList *list)
     list->count = 0;
 }
 
+// Compare directory names, ignoring "The " at the beginning
+static int compare_dirs(const struct dirent **a, const struct dirent **b)
+{
+
+    const char *name_a = (*a)->d_name;
+    const char *name_b = (*b)->d_name;
+
+    // Ignore "The " prefix (case-insensitive)
+    if (strncasecmp(name_a, "The ", 4) == 0)
+        name_a += 4;
+
+    if (strncasecmp(name_b, "The ", 4) == 0)
+        name_b += 4;
+
+    return strcasecmp(name_a, name_b);
+}
+
 // Filter function that selects only folders (and skips ".", ".." and $ (SMB stuff))
 static int filter_dirs(const struct dirent *entry)
 {
+
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || strchr(entry->d_name, '$') != 0)
     {
         return 0;
@@ -526,6 +544,7 @@ static int filter_dirs(const struct dirent *entry)
     return 0;
 }
 
+// Scan and sort directorys
 char *scan_directorys(const int indx, const char *base_path)
 {
 
@@ -556,7 +575,7 @@ char *scan_directorys(const int indx, const char *base_path)
         struct dirent **namelist;
 
         // Read in and sort the folders in the current directory (".")
-        n = scandir(base_path, &namelist, filter_dirs, alphasort);
+        n = scandir(base_path, &namelist, filter_dirs, compare_dirs);
         if (n < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia): scandir of %s failed: %s", base_path, strerror(errno));
             return NULL;

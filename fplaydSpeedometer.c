@@ -19,6 +19,71 @@
 #include "sdlSpeedometer.h"
 #include "fplaydSpeedometer.h"
 
+/* -------------------------------------------------------------- */
+/*      Find a tiltle (sort of) in a  VIDEO_TS.IFO file           */
+/* -------------------------------------------------------------- */
+
+static char *find_vob_title(TrackItem *tmeta)
+{
+    char fname[PATH_MAX];
+    static char name[80];
+    char buf[260];
+    char *p;
+
+    memset(name, 0, sizeof(name));
+
+    strncpy(fname, tmeta->filename, sizeof(fname));
+
+    if ((p = strrchr(fname, '/')) != NULL) {
+        *p = '\0';
+        strncat(fname, "/VIDEO_TS.IFO", sizeof(fname)-1);
+    }
+
+    FILE *fp = fopen(fname, "rb");
+    if (!fp)
+        return NULL;
+
+    if (fread(buf, 1, 256, fp) != 256) {
+        fclose(fp);
+        return NULL;
+    }
+
+    if (memcmp(buf + 0x00, "DVDVIDEO-VMG", 12) != 0) {
+        fclose(fp);
+        return NULL;
+    }
+
+    if (fseek(fp, IFO_PROVIDER_ID_OFFSET, SEEK_SET) != 0) {
+        fclose(fp);
+        return NULL;
+    }
+
+    if (fread(buf, 1, sizeof(buf), fp) != sizeof(buf)) {
+        fclose(fp);
+        return NULL;
+    }
+
+    fclose(fp);
+
+    size_t len = IFO_PROVIDER_ID_LEN;
+    size_t size = tmeta->maxb;
+
+    while (len > 0 && (buf[len - 1] == '\0' || buf[len - 1] == ' '))
+        len--;
+
+    if (len >= size)
+        len = size - 1;
+
+    memcpy(name, buf, len);
+    name[len] = '\0';
+
+    if (strlen(name))
+        return name;
+
+    return NULL;
+
+}
+
 /* ---------------------------------------------------------------- */
 /* Find track number based on a file name i.e "02 Dinah-Moe Humm"   */
 /* ---------------------------------------------------------------- */
@@ -27,6 +92,42 @@ static void get_track_from_filename(TrackItem *tmeta)
 {
     const char *p = tmeta->filename;
     char *e = strrchr(tmeta->filename, '.');
+
+    if (e != NULL && !strcmp(e, ".VOB"))
+    {
+        int track_no = 1;
+        int set = 2;
+        int done = 0;
+
+        char *d = strrchr(p,  '_');
+        if (d != NULL) {
+            d++;
+            if (d != NULL && isdigit((unsigned char)*d))
+            {
+                char *fn;
+
+                if ((fn = strrchr(tmeta->filename, '/')) != NULL)
+                {
+                    fn++;    // Point to filename only
+
+                    if (sscanf(fn, "VTS_%d_%d.VOB", &set, &track_no) == 2)
+                    {
+                        tmeta->track_no = (set*10)+track_no;
+                        done = 1;
+                    }
+                }
+            }
+        }
+
+        if (!done) tmeta->track_no = track_no = tmeta->seq_track_no++;
+
+        if ((p=find_vob_title(tmeta)) != NULL)
+            snprintf(tmeta->title, tmeta->maxb, "%s %d : %d", p, set, track_no);
+        else
+            snprintf(tmeta->title, tmeta->maxb, "Video %d : %d", set, track_no);
+
+        return;
+    }
 
     if (e != NULL)  // Remove extension from filename
         *e = '\0';
@@ -57,6 +158,64 @@ static void get_track_from_filename(TrackItem *tmeta)
     snprintf(tmeta->title, tmeta->maxb, "%s", p);
 }
 
+static int get_plist_vob(const char *q_path)
+{
+    const char *filename = q_path;
+
+    char *p = strrchr(q_path, '.');
+
+    if (--p == NULL)
+        return 1;
+
+    if ((*p && !isdigit((unsigned char)*p)) || !atoi(p))
+        return 1;
+
+    AVFormatContext *fmt_ctx = NULL;
+
+    if (avformat_open_input(&fmt_ctx, filename, NULL, NULL) < 0) {
+        return 1;
+    }
+
+    // Optional for VOB: Increase analysis depth if the audio stream is located further into the file
+    // fmt_ctx->probesize = 5000000; // 5 MB
+    // fmt_ctx->max_analyze_duration = 5000000; // 5 seconds (in microseconds)
+
+    // Read stream information (required for VOB / MPEG-PS)
+    if (avformat_find_stream_info(fmt_ctx, NULL) < 0) {
+        avformat_close_input(&fmt_ctx);
+        return 1;
+    }
+
+    int video_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    int audio_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+
+    int has_valid_video = 0;
+    int has_valid_audio = 0;
+
+    // Verify that the video stream actually has a valid codec and image size.
+    if (video_idx >= 0) {
+        AVCodecParameters *vpar = fmt_ctx->streams[video_idx]->codecpar;
+        if (vpar->codec_id != AV_CODEC_ID_NONE && vpar->width > 0 && vpar->height > 0) {
+            has_valid_video = 1;
+        }
+    }
+
+    // Verify that the audio stream has a valid codec and sampling rate.
+    if (audio_idx >= 0) {
+        AVCodecParameters *apar = fmt_ctx->streams[audio_idx]->codecpar;
+        if (apar->codec_id != AV_CODEC_ID_NONE && apar->sample_rate > 0) {
+            has_valid_audio = 1;
+        }
+    }
+
+    avformat_close_input(&fmt_ctx);
+
+    if (has_valid_video && has_valid_audio) {
+        return 0;
+    }
+
+    return 1;
+}
 /* --------------------------------------------------- */
 /* Find track title and track number number from meta  */
 /* --------------------------------------------------- */
@@ -191,6 +350,8 @@ void player_init(AudioProps *apropps)
     commands = apropps->commands;
     audio_device = apropps->audio_device;
     init_rtsp_audio(apropps);
+
+    av_log_set_level(AV_LOG_QUIET);
 }
 
 float player_get_cur_pos_sec(void)
@@ -253,24 +414,68 @@ void show_audio_metadata(Playlist *pl)
     print_tag(metadata, "track",    pl->track);
     print_tag(metadata, "comment",  pl->comment);
 
-    // Duration is expressed in AV_TIME_BASE units
-    if (g_fmt_ctx->duration != AV_NOPTS_VALUE) {
-        int64_t seconds = g_fmt_ctx->duration / AV_TIME_BASE;
+    int64_t seconds = -1;
+    int64_t r_seconds = -1;
+
+    // Duration is expressed in AV_TIME_BASE units (microseconds)
+    int64_t duration_us = g_fmt_ctx->duration;
+
+    // Try format duration
+    if (duration_us != AV_NOPTS_VALUE && duration_us > 0) {
+        seconds = duration_us / AV_TIME_BASE;
+    }
+
+    // Check individual streams (video/audio)
+    for (unsigned int i = 0; i < g_fmt_ctx->nb_streams; i++)
+    {
+        AVStream *st = g_fmt_ctx->streams[i];
+
+        if (st->duration != AV_NOPTS_VALUE && st->duration > 0)
+        {
+            int64_t stream_sec = av_rescale_q(
+                st->duration,
+                st->time_base,
+                (AVRational){1, 1}
+            );
+
+            // Use longest valid stream duration
+            if (stream_sec > seconds)
+                seconds = stream_sec;
+        }
+    }
+
+    // Fallback: estimate using file size and bitrate
+    if (seconds < 0 && g_fmt_ctx->bit_rate > 0 && g_fmt_ctx->pb)
+    {
+        int64_t file_size = avio_size(g_fmt_ctx->pb);
+
+        if (file_size > 0) {
+            seconds = (int64_t)((long double)file_size * 8.0L /
+                                g_fmt_ctx->bit_rate);
+        }
+    }
+
+    // Final duration
+    r_seconds = seconds;
 
 #if 0
-        printf("%-12s: %02" PRId64 ":%02" PRId64 "\n",
-               "duration",
-               seconds / 60,
-               seconds % 60);
+    if (r_seconds >= 0) {
+        printf("Durtion: %02" PRId64 ":%02" PRId64
+               " (%" PRId64 " seconds)\n",
+               r_seconds / 60, r_seconds % 60, r_seconds);
+
+    }
 #endif
 
-        snprintf(pl->duration, sizeof(pl->duration)-1, "%-12s: %02" PRId64 ":%02" PRId64 " ",
-            "duration",
-            seconds / 60,
-            seconds % 60);
+    // Update player
+    snprintf(pl->duration, sizeof(pl->duration),
+             "%-12s: %02" PRId64 ":%02" PRId64 " ",
+             "duration",
+             r_seconds >= 0 ? r_seconds / 60 : 0,
+             r_seconds >= 0 ? r_seconds % 60 : 0);
 
-        pl->s_duration =  (float)seconds;
-    }
+    pl->s_duration = (float)r_seconds;
+
 }
 
 AVFrame *video_queue_peek(VideoQueue *q) {
@@ -323,6 +528,8 @@ int scandirs(Playlist *plist)
 
     TrackItem tmeta;
 
+    tmeta.seq_track_no = 1;
+
     struct stat stats;
 
     DIR *dir;
@@ -355,7 +562,7 @@ int scandirs(Playlist *plist)
     
         if (p != NULL) {
             p++;
-            if (!strcmp(p, "jpg") || !strcmp(p, "png")) {
+            if (!strcasecmp(p, "jpg") || !strcasecmp(p, "png")) {
                     if (plist->apath[0] != '\0' && !artFound) {
                         strcat(plist->apath, entry->d_name);
                         artFound = 1;       
@@ -363,19 +570,24 @@ int scandirs(Playlist *plist)
                   continue;
             }
 
-            if (   strcmp(p, "flac")    != 0
-                && strcmp(p, "mp3")     != 0
-                && strcmp(p, "wav")     != 0
-                && strcmp(p, "avi")     != 0
-                && strcmp(p, "mp4")     != 0
-                && strcmp(p, "m4a")     != 0
-                && strcmp(p, "mpg")     != 0
-                && strcmp(p, "mkv")     != 0
-                && strcmp(p, "wma")     != 0
+            if (   strcasecmp(p, "flac")    != 0
+                && strcasecmp(p, "mp3")     != 0
+                && strcasecmp(p, "wav")     != 0
+                && strcasecmp(p, "avi")     != 0
+                && strcasecmp(p, "mp4")     != 0
+                && strcasecmp(p, "m4a")     != 0
+                && strcasecmp(p, "mpg")     != 0
+                && strcasecmp(p, "mkv")     != 0
+                && strcasecmp(p, "wma")     != 0
                 && strcmp(p, "VOB")     != 0)
                 {
                     continue;   // Ignore other file types completely
                 }
+        }
+
+        if (p != NULL && !strcmp(p, "VOB")) {
+            if (get_plist_vob(q_path))
+                continue;
         }
 
         // Expand the array using a pointer
@@ -462,7 +674,11 @@ int scandirs(Playlist *plist)
 
         // Simple sort. Pick the first letter a-z-A-Z - usually the artist or album name
         if (S_ISDIR(stats.st_mode)) {
-            track_no = tolower(plist->files[i][0]);
+            int ofs = 0;
+            if (strncasecmp(plist->files[i], "The ", 4) == 0)
+                ofs = 4;
+
+            track_no = tolower(plist->files[i][ofs]);
         }
 
         if (track_no > 0) {
