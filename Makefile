@@ -82,6 +82,13 @@ install_system:
 		/usr/bin/echo -e "$(GREEN)$(HOME)/.config/wayvnc/config installed successfully$(RESET)"; \
 	fi
 
+	@if [ -e $(HOME)/.asoundrc ]; then \
+		/usr/bin/echo -e "$(RED)$(HOME)/.asoundrc exists, not overwriting. ALSA equalizer may not work$(RESET)"; \
+	else \
+		install -m 0644 -g $(GRP) -o $$LOGNAME asoundrc -D $(HOME)/.asoundrc; \
+		/usr/bin/echo -e "$(GREEN)$(HOME)/.asoundrc installed successfully. Needed for the ALSA equalizer$(RESET)"; \
+	fi
+
 	-systemctl --user mask pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service
 	-systemctl --user stop pipewire.service pipewire-pulse.service wireplumber.service
 	-sudo systemctl enable labwc-kiosk.service  sdlSpeedometer.service

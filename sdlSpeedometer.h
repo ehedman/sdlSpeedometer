@@ -105,7 +105,19 @@ typedef struct {
 
 typedef struct {
     int mute;
+    float volume;
+    int use_sw_vol;
 } audUserd;
+
+typedef struct {
+    snd_mixer_t *handle;
+    snd_mixer_elem_t *bands[33];
+    int levels[33];
+    char **e_names;
+    int band_count;
+    int is_present;
+    int is_init;
+} AlsaEqual;
 
 typedef struct {
     int runSer;
@@ -146,6 +158,7 @@ typedef struct {
     int snd_showMixer;
     char snd_card[60];
     char snd_card_name[256];
+    AlsaEqual aeq;
     SDL_AudioDeviceID deviceId;
     SDL_AudioSpec wanted;
     SDL_AudioSpec obtained;

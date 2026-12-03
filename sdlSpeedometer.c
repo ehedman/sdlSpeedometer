@@ -2536,6 +2536,128 @@ static int doRecord(sdl2_app *sdlApp, configuration *configParams)
     return eType;
 }
 
+// Writes a new value (0–100) to both the left and right channels for the selected band
+static void set_alsaequal_band(AlsaEqual *eq, int band, int value)
+{
+    if (!eq->handle || band < 0 || band >= eq->band_count || !eq->bands[band]) return;
+
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+
+    snd_mixer_selem_set_playback_volume_all(eq->bands[band], (long)value);
+}
+
+// Show the audio eqalizer
+static void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font)
+{
+
+    if (!sdlApp->conf->aeq.is_init) {
+
+        sdlApp->conf->aeq.e_names = malloc(sizeof(char*) * sdlApp->conf->aeq.band_count);
+        snd_mixer_elem_t *elem = *sdlApp->conf->aeq.bands;
+
+        int band_index = 0;
+
+        for (elem = snd_mixer_first_elem(sdlApp->conf->aeq.handle); elem != NULL; elem = snd_mixer_elem_next(elem))
+        {
+            char buf[10];
+            if (snd_mixer_selem_has_playback_volume(elem)) {
+                const char *name = snd_mixer_selem_get_name(elem);
+                // 'name' now contains exactly "00. 31 Hz", "01. 63 Hz", etc.
+                int freq = 0;
+                const char *dot = strchr(name, '.');
+
+                if (dot != NULL) {
+                    freq = atoi(dot + 1);
+                }
+                snprintf(buf, sizeof(buf), "%d", freq);
+                if ((dot = strchr(name, 'k')) != NULL)
+                    strncat(buf, "k", sizeof(buf)-1);
+
+                sdlApp->conf->aeq.e_names[band_index] = strdup(buf);
+                band_index++;
+            }
+        }
+
+        sdlApp->conf->aeq.is_init = 1;
+    }
+
+    SDL_Rect eq_box = *aeqR; // { 100, 240, 400, 160 };
+
+    int padding = 4;
+    int bar_width = (eq_box.w - (padding * (sdlApp->conf->aeq.band_count + 1))) / sdlApp->conf->aeq.band_count;
+    static int is_dragging = 0;
+    static int active_band = -1;
+
+    if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT)
+    {
+        SDL_Point mouse_pt = { event.button.x, event.button.y };
+        if (SDL_PointInRect(&mouse_pt, &eq_box)) {
+            is_dragging = 1;
+            int rel_x = event.button.x - eq_box.x;
+            active_band = rel_x / (eq_box.w / sdlApp->conf->aeq.band_count);
+            if (active_band < 0) active_band = 0;
+            if (active_band >= sdlApp->conf->aeq.band_count) active_band = sdlApp->conf->aeq.band_count - 1;
+
+            // Convert Y-position to 0–100
+            int val = (int)((1.0f - ((float)(event.button.y - eq_box.y) / eq_box.h)) * 100.0f);
+            if (val < 0) val = 0;
+            if (val > 100) val = 100;
+
+            sdlApp->conf->aeq.levels[active_band] = val;
+            set_alsaequal_band(&sdlApp->conf->aeq, active_band, val);
+        }
+    } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT)
+    {
+        is_dragging = 0;
+        active_band = -1;
+    } else if (event.type == SDL_MOUSEMOTION && is_dragging && active_band != -1)
+    {
+        int val = (int)((1.0f - ((float)(event.motion.y - eq_box.y) / eq_box.h)) * 100.0f);
+        if (val < 0) val = 0;
+        if (val > 100) val = 100;
+
+        // Only update ALSA if the integer value has actually changed
+        if (sdlApp->conf->aeq.levels[active_band] != val) {
+            sdlApp->conf->aeq.levels[active_band] = val;
+            set_alsaequal_band(&sdlApp->conf->aeq, active_band, val);
+        }
+    }
+
+    SDL_SetRenderDrawColor(sdlApp->renderer, 25, 25, 30, 255);
+
+    // Draw semi-transparent gray outer rectangle
+    SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 128, 128, 128, 100);
+    SDL_RenderFillRect(sdlApp->renderer, &eq_box);
+
+    // Draw the 10 bars based on levels[i] (0–100)
+    for (int i = 0; i < sdlApp->conf->aeq.band_count; i++)
+    {
+        char tbuf[10];
+
+        int bar_x = eq_box.x + padding + i * (bar_width + padding)+3;
+        int max_bar_h = eq_box.h - (padding * 2);
+
+        SDL_Rect bg_bar = { bar_x, eq_box.y + padding, bar_width, max_bar_h };
+        SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 55, 200);
+        SDL_RenderFillRect(sdlApp->renderer, &bg_bar);
+
+        draw_textc(sdlApp->renderer, font, sdlApp->conf->aeq.e_names[i], bar_x+18, eq_box.y+4, 2, (SDL_Color){255,255,255,255});
+
+        int fill_h = (max_bar_h * sdlApp->conf->aeq.levels[i]) / 100;
+        int fill_y = (eq_box.y + eq_box.h - padding) - fill_h;
+
+        SDL_Rect fill_bar = { bar_x, fill_y, bar_width, fill_h };
+        SDL_SetRenderDrawColor(sdlApp->renderer, 40, 210, 80, 255);
+        SDL_RenderFillRect(sdlApp->renderer, &fill_bar);
+
+        snprintf(tbuf, sizeof(tbuf), "%d", sdlApp->conf->aeq.levels[i]);
+        draw_textc(sdlApp->renderer, font, tbuf, bar_x+18, (eq_box.y+eq_box.h)-22, 2, (SDL_Color){255,255,255,255});
+    }
+
+}
+
 // Show the media page
 static int doMedia(sdl2_app *sdlApp)
 {
@@ -2551,6 +2673,7 @@ static int doMedia(sdl2_app *sdlApp)
     struct stat stats;
     char curDir[PATH_MAX];
 
+    TTF_Font* fontSml = TTF_OpenFont(sdlApp->fontPath, 14);
     TTF_Font* fontMsg = TTF_OpenFont(sdlApp->fontPath, 16);
     TTF_Font* fontWar = TTF_OpenFont(sdlApp->fontPath, 32);
 
@@ -2565,6 +2688,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Texture* up =    IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "up.png");
     SDL_Texture* down =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "down.png");
     SDL_Texture* back =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "back.png");
+    SDL_Texture* aeq =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "aeq.png");
 
     SDL_Texture* mquit =     IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mquit.png");
     SDL_Texture* muteBar =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mute.png");
@@ -2585,13 +2709,17 @@ static int doMedia(sdl2_app *sdlApp)
     int w, h;
     SDL_GetWindowSize(sdlApp->window, &w, &h);
 
-    SDL_Rect playR      = {90,h-80,60,60}; 
+    SDL_Rect playR      = {90,h-80,60,60};
+
+    SDL_Rect aeqR       = {playR.x-70,  playR.y+10,40,40};
+    SDL_Rect aeqCanvasR = {50, (h/2)-10, 400, 160};
     SDL_Rect pauseR     = {playR.x+70,  playR.y,60,60};
     SDL_Rect stopR      = {pauseR.x+70, playR.y,60,60};
     SDL_Rect prevR      = {stopR.x+70,  playR.y,60,60};
     SDL_Rect nextR      = {prevR.x+70,  playR.y,60,60};
     SDL_Rect vdownR     = {nextR.x+90,  playR.y,60,60};
     SDL_Rect vupR       = {vdownR.x+70, playR.y,60,60};
+    SDL_Rect vdpR       = {vdownR.x+66, playR.y-16,60,60};
     SDL_Rect mquitR     = {vupR.x+100,  playR.y,60,60};
     SDL_Rect arttBoxR   = {w-230,60,200,200};
     SDL_Rect sliderR    = {10, 40, 30, 200};
@@ -2675,6 +2803,7 @@ static int doMedia(sdl2_app *sdlApp)
     }
 
     float volume_rel = volume_percent;
+    float volume_show = volume_percent;
 
     int left_dirs[200];
     int left_dirs_indx = 0;
@@ -2708,6 +2837,8 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Texture* albumArt = NULL;
     snprintf(path, sizeof(path)-1, "%s/%s%s", curDir, IMAGE_PATH, DEF_ACOVER);
     DefAlbumArt = IMG_LoadTexture(sdlApp->renderer, path);
+
+    int aeq_enabled = 0;
 
     SDL_Event dummy_event;
     while (SDL_PollEvent(&dummy_event)) {
@@ -2757,6 +2888,12 @@ static int doMedia(sdl2_app *sdlApp)
 
             SDL_Point p;
 
+            if (sdlApp->conf->aeq.is_present && aeq_enabled && e.type != SDL_QUIT) {
+
+                doEqalizer(sdlApp, &aeqCanvasR, e, fontSml);
+
+            }
+
             if(e.type==SDL_QUIT) {
                 running=0;
                 eType=e.type;
@@ -2794,6 +2931,9 @@ static int doMedia(sdl2_app *sdlApp)
                     p = (SDL_Point){ x, y };
                 } else {
                     p = (SDL_Point){e.button.x, e.button.y};
+                }
+                if (SDL_PointInRect(&p, &aeqR) && sdlApp->conf->aeq.is_present) {
+                    aeq_enabled = !aeq_enabled;
                 }
                 if (SDL_PointInRect(&p, &playR)) {
                     command_push(CMD_PLAY);
@@ -2858,13 +2998,14 @@ static int doMedia(sdl2_app *sdlApp)
                 if (sdlApp->conf->snd_useMixer && !muted) {
 
                     if (SDL_PointInRect(&p, &vupR)) {
-
                         volume_rel += 0.1f;
                         if (volume_rel < 0.0f) volume_rel = 0.0f;
                         if (volume_rel > 1.0f) volume_rel = 1.0f;
 
-                        volume_percent = volume_rel;
+                        volume_show = volume_percent = volume_rel;
                         set_alsa_volume(sdlApp, volume_percent);
+                        // Callback volume control for HDMI devices i.e use_sw_vol
+                        sdlApp->conf->udata->volume = volume_rel;
 
                     } else if (SDL_PointInRect(&p, &vdownR)) {
 
@@ -2872,8 +3013,9 @@ static int doMedia(sdl2_app *sdlApp)
                         if (volume_rel < 0.0f) volume_rel = 0.0f;
                         if (volume_rel > 1.0f) volume_rel = 1.0f;
 
-                        volume_percent = volume_rel;
+                        volume_show = volume_percent = volume_rel;
                         set_alsa_volume(sdlApp, volume_percent);
+                        sdlApp->conf->udata->volume = volume_rel;
                     }
                 }
 
@@ -2962,6 +3104,8 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (newDir == 1) {
 
+            aeq_enabled = 0;
+
             while (command_push(CMD_STOP) < 0) {
                 SDL_Delay(40);
             }
@@ -3043,6 +3187,10 @@ static int doMedia(sdl2_app *sdlApp)
             // Begin render stuff on this page
             SDL_RenderCopyEx(sdlApp->renderer, play,  NULL, &playR,  0, NULL, SDL_FLIP_NONE);
 
+            if (sdlApp->conf->aeq.is_present && !fullScr) {
+                SDL_RenderCopyEx(sdlApp->renderer, aeq,  NULL, &aeqR,  0, NULL, SDL_FLIP_NONE);
+            }
+
             if (apause) {
                 // Set the texture's alpha to, for example, 100 (0 = completely invisible, 255 = completely visible)
                 SDL_SetTextureAlphaMod(pause, 100);
@@ -3058,6 +3206,12 @@ static int doMedia(sdl2_app *sdlApp)
             if (sdlApp->conf->snd_showMixer) {
                 SDL_RenderCopyEx(sdlApp->renderer, vup,   NULL, &vupR,   0, NULL, SDL_FLIP_NONE);
                 SDL_RenderCopyEx(sdlApp->renderer, vdown, NULL, &vdownR, 0, NULL, SDL_FLIP_NONE);
+                if (volume_show) {
+                    char buf[10];
+                    snprintf(buf, sizeof(buf), "%.0f%c", volume_show*100, '%');
+                    draw_textc(sdlApp->renderer, fontSml, buf, vdpR.x, vdpR.y , 2, color_white);
+                }
+                
             }
             SDL_RenderCopyEx(sdlApp->renderer, mquit, NULL, &mquitR, 0, NULL, SDL_FLIP_NONE);
 
@@ -3164,10 +3318,12 @@ static int doMedia(sdl2_app *sdlApp)
         static int player_paused;
         static int pgIndx;
 
+        int f_indx = (h/2)-10;
+
         if (!fullScr)
         {
             // Draw now playing fields whit meta data
-            if (sdlApp->conf->playlist.active)
+            if (sdlApp->conf->playlist.active && !aeq_enabled)
             {
                 // Fetch meta data and show them
                 show_audio_metadata(&sdlApp->conf->playlist);
@@ -3196,7 +3352,8 @@ static int doMedia(sdl2_app *sdlApp)
                     pause_start_ms = 0;
                 }
 
-                int  indx = last_item_y+irow_height+10; const int incr=20;
+                int indx = last_item_y+irow_height+10; const int incr=20;
+                f_indx = indx;
 
                 if (get_audio_clock() > 0.2f)   // Only when playing something
                 {
@@ -3259,7 +3416,7 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
-        if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && sdlApp->conf->playlist.active)
+        if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && sdlApp->conf->playlist.active && !aeq_enabled)
         {
         
             current_position = player_get_cur_pos_sec();
@@ -3274,6 +3431,13 @@ static int doMedia(sdl2_app *sdlApp)
             if (strlen(sdlApp->conf->playlist.duration)) {
                 draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, current_position, sdlApp->conf->playlist.s_duration);
             }
+        }
+
+        if (aeq_enabled && !fullScr) {
+            aeqCanvasR.y = f_indx;
+            SDL_Event dummy_event;
+            dummy_event.type = 0;
+            doEqalizer(sdlApp, &aeqCanvasR, dummy_event, fontSml);
         }
 
         if (!(ct - cnmea.dbt_ts > S_TIMEOUT) && cnmea.dbt <= warn.depthw && ct % 5 && show_dbtw)
@@ -3347,6 +3511,7 @@ static int doMedia(sdl2_app *sdlApp)
 
     chdir(curDir);
 
+    TTF_CloseFont(fontSml);
     TTF_CloseFont(fontMsg);
     TTF_CloseFont(fontWar);
 
@@ -3360,6 +3525,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(up);
     SDL_DestroyTexture(down);
     SDL_DestroyTexture(back);
+    SDL_DestroyTexture(aeq);
     SDL_DestroyTexture(mquit);
     SDL_DestroyTexture(muteBar);
     SDL_DestroyTexture(unmuteBar);
@@ -7923,6 +8089,7 @@ static void closeSDL2(sdl2_app *sdlApp)
     snd_mixer_detach(sdlApp->conf->mixer, sdlApp->conf->snd_card);
     snd_mixer_free(sdlApp->conf->mixer);
     snd_mixer_close(sdlApp->conf->mixer);
+    snd_mixer_close(sdlApp->conf->aeq.handle);
     snd_config_update_free_global();
 
     TTF_Quit();
@@ -8126,6 +8293,50 @@ static int checkSubtask(sdl2_app *sdlApp, configuration *configParams)
     return 1;
 }
 
+// Enable the audio equalizer
+static int eq_init(configuration *conf)
+{
+    conf->aeq.handle = NULL;
+    conf->aeq.band_count = 0;
+
+    if (snd_mixer_open(&conf->aeq.handle, 0) < 0) return -1;
+
+    // Opens the "equal" control interface alongside existing audio
+    if (snd_mixer_attach(conf->aeq.handle, "equal") < 0) {
+        snd_mixer_close(conf->aeq.handle);
+        conf->aeq.handle = NULL;
+        return -1;
+    }
+
+    if (snd_mixer_selem_register(conf->aeq.handle, NULL, NULL) < 0 ||
+        snd_mixer_load(conf->aeq.handle) < 0) {
+        snd_mixer_close(conf->aeq.handle);
+        conf->aeq.handle = NULL;
+        return -1;
+    }
+
+    snd_mixer_elem_t *elem = snd_mixer_first_elem(conf->aeq.handle);
+    while (elem != NULL && conf->aeq.band_count < 10) {
+        if (snd_mixer_selem_has_playback_volume(elem)) {
+            snd_mixer_selem_set_playback_volume_range(elem, 0, 100);
+            conf->aeq.bands[conf->aeq.band_count++] = elem;
+        }
+        elem = snd_mixer_elem_next(elem);
+    }
+
+    return (conf->aeq.band_count > 0) ? 0 : -1;
+}
+
+static void eq_set_band(AlsaEqual *eq, int band_index, long value)
+{
+    if (!eq->handle || band_index < 0 || band_index >= eq->band_count) return;
+
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+
+    snd_mixer_selem_set_playback_volume_all(eq->bands[band_index], value);
+}
+
 static void init_av(configuration *configParams)
 {
     const char *adev = configParams->snd_card;  // e.g., "hw:2,0" for SDL2
@@ -8264,6 +8475,11 @@ static void init_av(configuration *configParams)
                         }
 
                         static audUserd udata;
+
+                        if (!strcmp(card, "hw:0") || !strcmp(card, "hw:1"))  {
+                            udata.use_sw_vol = 1;
+                            SDL_Log("Using soft volume control for audio device %s", card);
+                        }
                         configParams->udata = &udata;
                         SDL_zero(configParams->wanted);
 
@@ -8274,21 +8490,57 @@ static void init_av(configuration *configParams)
                         configParams->wanted.callback =   audio_callback;
                         configParams->wanted.userdata =   &udata;
 
-                        if (configParams->snd_useMixer) {
-                            if ((configParams->deviceId = SDL_OpenAudioDevice(configParams->snd_card_name, 0,
-                                &configParams->wanted,  &configParams->obtained, SDL_AUDIO_ALLOW_ANY_CHANGE)) == 0)
-                            {
-                                if ((configParams->deviceId = SDL_OpenAudioDevice(NULL, 0, &configParams->wanted, &configParams->obtained, 0)) == 0) { // Open default
+                        if (configParams->snd_useMixer)
+                        {
+                            char eq_dev[32];
+                            snprintf(eq_dev, sizeof(eq_dev), "equal:%d", cardn);
+                            setenv("AUDIODEV", eq_dev, 1);
+                      
+                            if ((configParams->deviceId = SDL_OpenAudioDevice(NULL, 0,
+                                &configParams->wanted,  &configParams->obtained, SDL_AUDIO_ALLOW_ANY_CHANGE)) == 0) {
                                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                                    "Failed to SDL_OpenAudioDevice %s: %s", configParams->snd_card_name, SDL_GetError());
-                                }
+                                        "Failed to SDL_OpenAudioDevice %s: %s", configParams->snd_card_name, SDL_GetError());
+                                    configParams->snd_useMixer = 0;
                             }
                         }
 
-                        configParams->apropps.audio_device = configParams->deviceId;
+                        if (configParams->snd_useMixer)
+                        {
+                            configParams->apropps.audio_device = configParams->deviceId;
 
-                        // Init shared data structures
-                        player_init(&configParams->apropps);
+                            // Init shared data structures
+                            player_init(&configParams->apropps);
+
+                            if (eq_init(configParams) < 0) {
+                                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not start the ALSA equalizer; continuing without EQ");
+                                    configParams->aeq.is_present = 0;
+                            } else {
+                                SDL_Log("ALSA Equalizer ready with %d bands!", configParams->aeq.band_count);
+                                configParams->aeq.is_present = 1;
+
+                                for (int i=0; i < configParams->aeq.band_count; i++) {
+                                    eq_set_band(&configParams->aeq, i, 50);
+                                    configParams->aeq.levels[i] = 50;
+                                }
+                            }
+
+                            if (udata.use_sw_vol)
+                            {
+                                long min = 0, max = 0, raw = 0;
+                                int percent;
+
+                                snd_mixer_handle_events(configParams->mixer);
+
+                                if (snd_mixer_selem_has_playback_volume(configParams->elem) &&
+                                    snd_mixer_selem_has_playback_channel(configParams->elem, SND_MIXER_SCHN_FRONT_LEFT)) {
+                                    snd_mixer_selem_get_playback_volume_range(configParams->elem, &min, &max);
+                                    if (snd_mixer_selem_get_playback_volume(configParams->elem, SND_MIXER_SCHN_FRONT_LEFT, &raw) == 0 && max > min) {
+                                        percent = (int)(((double)(raw - min) / (double)(max - min)) * 100.0 + 0.5);
+                                        udata.volume = (float)percent / 100;
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     free(card_short);
@@ -8394,6 +8646,12 @@ static int doSubtask(sdl2_app *sdlApp, configuration *configParams)
             snd_mixer_close(configParams->mixer);
             configParams->mixer = NULL;
         }
+
+        // Close the equalizer
+        if (configParams->aeq.handle != NULL) {
+            snd_mixer_close(configParams->aeq.handle);
+            configParams->aeq.handle = NULL;
+        }
     }
 
     sd_notify(0, "WATCHDOG_USEC=0");
@@ -8404,6 +8662,7 @@ static int doSubtask(sdl2_app *sdlApp, configuration *configParams)
         // Child
         setpgid(0, 0);
         unsetenv("NOTIFY_SOCKET");
+        unsetenv("AUDIODEV");
         prctl(PR_SET_PDEATHSIG, SIGINT);
         execv ("/bin/bash", args);
         _exit(1);

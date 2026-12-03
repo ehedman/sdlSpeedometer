@@ -934,8 +934,19 @@ void audio_callback(void *userdata, Uint8 *stream, int len)
             // Replace AUDIO_S16SYS if you are using a different format (e.g., AUDIO_F32SYS)
             SDL_MixAudioFormat(stream, temp_rtsp, AUDIO_S16SYS, rtsp_n, SDL_MIX_MAXVOLUME);
         }
+            SDL_UnlockMutex(rtsp_audio.mutex);
+    }
 
-        SDL_UnlockMutex(rtsp_audio.mutex);
+    // Soft volume for HDMI devices
+    if (ud && ud->use_sw_vol && !ud->mute && ud->volume < 0.99f)
+    {
+        int16_t *samples = (int16_t *)stream;
+        int total_samples = len / sizeof(int16_t);
+        float vol = ud->volume;
+
+        for (int i = 0; i < total_samples; i++) {
+            samples[i] = (int16_t)(samples[i] * vol);
+        }
     }
 }
 

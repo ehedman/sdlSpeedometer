@@ -103,7 +103,7 @@ The SDL2 packages needed are:
 ### Library dependencies from Debian repos
 - sudo apt install libcurl4-gnutls-dev i2c-tools libi2c-dev sqlite3 libsqlite3-dev libpng-dev
 - sudo apt install libtiff5-dev libjpeg-dev libfreetype6-dev libts-dev libinput-dev
-- sudo apt install libavformat-dev libavcodec-dev libavutil-dev libswscale-dev 
+- sudo apt install libavformat-dev libavcodec-dev libavutil-dev libasound2-plugin-equal libswscale-dev 
 - sudo apt install libswresample-dev ffmpeg v4l-utils libgles2-mesa-dev
 
 ### External applications to be launched from sdlSpeedometer
