@@ -3106,10 +3106,6 @@ static int doMedia(sdl2_app *sdlApp)
 
             aeq_enabled = 0;
 
-            while (command_push(CMD_STOP) < 0) {
-                SDL_Delay(40);
-            }
-
             SDL_Delay(40);
 
             if (albumArt) {
