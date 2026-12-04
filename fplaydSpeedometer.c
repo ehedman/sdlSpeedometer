@@ -1794,8 +1794,8 @@ int control_thread(void *arg)
 
                 case CMD_STOP:
                     if (job) {
+                        SDL_Delay(200);
                         stop_decoder(&job, &decoder);
-                        SDL_Delay(30);
                     }
                     playlist->active = 0;
                     playlist->paused = 0;
@@ -1831,8 +1831,8 @@ int control_thread(void *arg)
 
                 case CMD_SHUTDOWN:
                     if (job) {
+                        SDL_Delay(200);
                         stop_decoder(&job, &decoder);
-                        SDL_Delay(30);
                     }
 
                     playlist->active = 0;

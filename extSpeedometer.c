@@ -157,6 +157,127 @@ float get_current_volume(sdl2_app *sdlApp)
     return (double)(volume - sdlApp->conf->snd_minv) / (sdlApp->conf->snd_maxv - sdlApp->conf->snd_minv);
 }
 
+// Writes a new value (0–100) to both the left and right channels for the selected band
+void set_alsaequal_band(AlsaEqual *eq, int band, int value)
+{
+    if (!eq->handle || band < 0 || band >= eq->band_count || !eq->bands[band]) return;
+
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+
+    snd_mixer_selem_set_playback_volume_all(eq->bands[band], (long)value);
+}
+
+// Show the audio eqalizer
+void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font)
+{
+
+    if (!sdlApp->conf->aeq.is_init) {
+
+        sdlApp->conf->aeq.e_names = malloc(sizeof(char*) * sdlApp->conf->aeq.band_count);
+        snd_mixer_elem_t *elem = *sdlApp->conf->aeq.bands;
+
+        int band_index = 0;
+
+        for (elem = snd_mixer_first_elem(sdlApp->conf->aeq.handle); elem != NULL; elem = snd_mixer_elem_next(elem))
+        {
+            char buf[10];
+            if (snd_mixer_selem_has_playback_volume(elem)) {
+                const char *name = snd_mixer_selem_get_name(elem);
+                // 'name' now contains exactly "00. 31 Hz", "01. 63 Hz", etc.
+                int freq = 0;
+                const char *dot = strchr(name, '.');
+
+                if (dot != NULL) {
+                    freq = atoi(dot + 1);
+                }
+                snprintf(buf, sizeof(buf), "%d", freq);
+                if ((dot = strchr(name, 'k')) != NULL)
+                    strncat(buf, "k", sizeof(buf)-1);
+
+                sdlApp->conf->aeq.e_names[band_index] = strdup(buf);
+                band_index++;
+            }
+        }
+
+        sdlApp->conf->aeq.is_init = 1;
+    }
+
+    SDL_Rect eq_box = *aeqR; // { 100, 240, 400, 160 };
+
+    int padding = 4;
+    int bar_width = (eq_box.w - (padding * (sdlApp->conf->aeq.band_count + 1))) / sdlApp->conf->aeq.band_count;
+    static int is_dragging = 0;
+    static int active_band = -1;
+
+    if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT)
+    {
+        SDL_Point mouse_pt = { event.button.x, event.button.y };
+        if (SDL_PointInRect(&mouse_pt, &eq_box)) {
+            is_dragging = 1;
+            int rel_x = event.button.x - eq_box.x;
+            active_band = rel_x / (eq_box.w / sdlApp->conf->aeq.band_count);
+            if (active_band < 0) active_band = 0;
+            if (active_band >= sdlApp->conf->aeq.band_count) active_band = sdlApp->conf->aeq.band_count - 1;
+
+            // Convert Y-position to 0–100
+            int val = (int)((1.0f - ((float)(event.button.y - eq_box.y) / eq_box.h)) * 100.0f);
+            if (val < 0) val = 0;
+            if (val > 100) val = 100;
+
+            sdlApp->conf->aeq.levels[active_band] = val;
+            set_alsaequal_band(&sdlApp->conf->aeq, active_band, val);
+        }
+    } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT)
+    {
+        is_dragging = 0;
+        active_band = -1;
+    } else if (event.type == SDL_MOUSEMOTION && is_dragging && active_band != -1)
+    {
+        int val = (int)((1.0f - ((float)(event.motion.y - eq_box.y) / eq_box.h)) * 100.0f);
+        if (val < 0) val = 0;
+        if (val > 100) val = 100;
+
+        // Only update ALSA if the integer value has actually changed
+        if (sdlApp->conf->aeq.levels[active_band] != val) {
+            sdlApp->conf->aeq.levels[active_band] = val;
+            set_alsaequal_band(&sdlApp->conf->aeq, active_band, val);
+        }
+    }
+
+    SDL_SetRenderDrawColor(sdlApp->renderer, 25, 25, 30, 255);
+
+    // Draw semi-transparent gray outer rectangle
+    SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 128, 128, 128, 100);
+    SDL_RenderFillRect(sdlApp->renderer, &eq_box);
+
+    // Draw the 10 bars based on levels[i] (0–100)
+    for (int i = 0; i < sdlApp->conf->aeq.band_count; i++)
+    {
+        char tbuf[10];
+
+        int bar_x = eq_box.x + padding + i * (bar_width + padding)+3;
+        int max_bar_h = eq_box.h - (padding * 2);
+
+        SDL_Rect bg_bar = { bar_x, eq_box.y + padding, bar_width, max_bar_h };
+        SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 55, 200);
+        SDL_RenderFillRect(sdlApp->renderer, &bg_bar);
+
+        draw_textc(sdlApp->renderer, font, sdlApp->conf->aeq.e_names[i], bar_x+18, eq_box.y+4, 2, (SDL_Color){255,255,255,255});
+
+        int fill_h = (max_bar_h * sdlApp->conf->aeq.levels[i]) / 100;
+        int fill_y = (eq_box.y + eq_box.h - padding) - fill_h;
+
+        SDL_Rect fill_bar = { bar_x, fill_y, bar_width, fill_h };
+        SDL_SetRenderDrawColor(sdlApp->renderer, 40, 210, 80, 255);
+        SDL_RenderFillRect(sdlApp->renderer, &fill_bar);
+
+        snprintf(tbuf, sizeof(tbuf), "%d", sdlApp->conf->aeq.levels[i]);
+        draw_textc(sdlApp->renderer, font, tbuf, bar_x+18, (eq_box.y+eq_box.h)-22, 2, (SDL_Color){255,255,255,255});
+    }
+
+}
 
 // draw text from font matrix - doRecord()
 void draw_text_r(SDL_Renderer* renderer, const char* text, int x, int y, int scale, const unsigned char font8x8[][8]) {

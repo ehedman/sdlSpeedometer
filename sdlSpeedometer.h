@@ -378,6 +378,8 @@ extern void drawRadio(SDL_Renderer *r, RadioButton *b, int selected);
 extern void doVaClean(sdl2_app *sdlApp);
 extern void set_alsa_volume(sdl2_app *sdlApp, float percent);
 extern float get_current_volume(sdl2_app *sdlApp);
+extern void set_alsaequal_band(AlsaEqual *eq, int band, int value);
+void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font);
 extern void do_file(char *how, rFileOpts *df_opts);
 extern void load_files(rFileOpts *df_opts);
 extern float to_radians(float degrees);
