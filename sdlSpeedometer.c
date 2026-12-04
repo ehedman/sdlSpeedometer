@@ -2591,6 +2591,7 @@ static int doMedia(sdl2_app *sdlApp)
 
     SDL_Rect aeqR       = {playR.x-70,  playR.y+10,40,40};
     SDL_Rect aeqCanvasR = {50, (h/2)-10, 400, 160};
+
     SDL_Rect pauseR     = {playR.x+70,  playR.y,60,60};
     SDL_Rect stopR      = {pauseR.x+70, playR.y,60,60};
     SDL_Rect prevR      = {stopR.x+70,  playR.y,60,60};
@@ -2609,9 +2610,9 @@ static int doMedia(sdl2_app *sdlApp)
     int rMargin = w/2+100;
     int scrl_offset = 0;
     SDL_Rect pgBarR       = { 300, 355, 364, 22 };
-    SDL_Rect scrl_bk_rect = { rMargin-30, 60,  50, 50 };
-    SDL_Rect scrl_up_rect = { rMargin-30, 120, 50, 50 };
-    SDL_Rect scrl_dn_rect = { rMargin-30, 180, 50, 50 };
+    SDL_Rect scrl_bk_rect = { rMargin-30, 40,  50, 50 };
+    SDL_Rect scrl_up_rect = { rMargin-30, 100, 50, 50 };
+    SDL_Rect scrl_dn_rect = { rMargin-30, 160, 50, 50 };
     SDL_Rect dbtR = {w-400, h-170, 300, 32};
     SDL_Rect file_click_areas[MVISIBLE_FILES];
 
@@ -2768,7 +2769,7 @@ static int doMedia(sdl2_app *sdlApp)
 
             if (sdlApp->conf->aeq.is_present && aeq_enabled && e.type != SDL_QUIT) {
 
-                doEqalizer(sdlApp, &aeqCanvasR, e, fontSml);
+                if (doEqalizer(sdlApp, &aeqCanvasR, e, fontSml)) continue;
 
             }
 
@@ -8253,7 +8254,7 @@ static int eq_init(configuration *conf)
     return (conf->aeq.band_count > 0) ? 0 : -1;
 }
 
-static void eq_set_band(AlsaEqual *eq, int band_index, long value)
+void eq_set_band(AlsaEqual *eq, int band_index, long value)
 {
     if (!eq->handle || band_index < 0 || band_index >= eq->band_count) return;
 

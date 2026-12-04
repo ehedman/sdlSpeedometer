@@ -157,8 +157,12 @@ float get_current_volume(sdl2_app *sdlApp)
     return (double)(volume - sdlApp->conf->snd_minv) / (sdlApp->conf->snd_maxv - sdlApp->conf->snd_minv);
 }
 
+static float alsa_to_db_float(int alsa_val) {
+    return ((float)alsa_val * 72.0f / 100.0f) - 48.0f;
+}
+
 // Writes a new value (0–100) to both the left and right channels for the selected band
-void set_alsaequal_band(AlsaEqual *eq, int band, int value)
+static void set_alsaequal_band(AlsaEqual *eq, int band, int value)
 {
     if (!eq->handle || band < 0 || band >= eq->band_count || !eq->bands[band]) return;
 
@@ -168,9 +172,62 @@ void set_alsaequal_band(AlsaEqual *eq, int band, int value)
     snd_mixer_selem_set_playback_volume_all(eq->bands[band], (long)value);
 }
 
+// 1. Deklarera tabellerna FÖRST
+static  int eq_pop[2][10] = {
+    { -1,  2,  4,  3,  0, -1,  1,  3,  4,  3 }, // dB
+    { 65, 69, 72, 71, 67, 65, 68, 71, 72, 71 }  // alsaequal (0-100)
+};
+
+static int eq_rock[2][10] = {
+    {  4,  3,  2, -1, -2, -1,  1,  3,  4,  4 }, // dB
+    { 72, 71, 69, 65, 64, 65, 68, 71, 72, 72 }  // alsaequal (0-100)
+};
+
+static int eq_jazz[2][10] = {
+    {  2,  2,  1,  1, -1, -1,  0,  1,  2,  3 }, // dB
+    { 69, 69, 68, 68, 65, 65, 67, 68, 69, 71 }  // alsaequal (0-100)
+};
+
+static  int (*eq_presets[3])[10] = {
+    eq_pop,   // Index 0: Pop
+    eq_rock,  // Index 1: Rock
+    eq_jazz   // Index 2: Jazz
+};
+
+// Function that applies the selected genre (0 = Pop, 1 = Rock, 2 = Jazz)
+static void apply_eq_preset(sdl2_app *sdlApp, int preset_index) {
+    if (preset_index < 0 || preset_index > 3) return;
+
+    if (preset_index == 3) {
+        for (int i=0; i < sdlApp->conf->aeq.band_count; i++) {
+            eq_set_band(&sdlApp->conf->aeq, i, 50);
+            sdlApp->conf->aeq.levels[i] = 50;
+        }
+        return;
+    }
+
+    int (*selected)[10] = eq_presets[preset_index];
+
+    for (int band = 0; band < sdlApp->conf->aeq.band_count; band++) {
+        sdlApp->conf->aeq.levels[band] = selected[1][band]-15;
+        eq_set_band(&sdlApp->conf->aeq, band, selected[1][band]-15);
+    }
+}
+
 // Show the audio eqalizer
-void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font)
+int doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font)
 {
+
+    int event_hndled = 0;
+
+    SDL_Rect aeqCanvasR = *aeqR;
+
+    SDL_Rect preSetPopR  = { aeqCanvasR.x+aeqCanvasR.w, aeqCanvasR.y+4, 42, 34 };
+    SDL_Rect preSetRockR = { preSetPopR.x,preSetPopR.y+38, preSetPopR.w, preSetPopR.h };
+    SDL_Rect preSetJazzR = { preSetPopR.x,preSetRockR.y+38, preSetPopR.w, preSetPopR.h };
+    SDL_Rect preSetFlatR = { preSetPopR.x,preSetJazzR.y+38, preSetPopR.w, preSetPopR.h };
+
+    SDL_Rect preSetBoxR = { aeqCanvasR.x+aeqCanvasR.w, aeqCanvasR.y, 48, aeqCanvasR.h };
 
     if (!sdlApp->conf->aeq.is_init) {
 
@@ -203,7 +260,7 @@ void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* fon
         sdlApp->conf->aeq.is_init = 1;
     }
 
-    SDL_Rect eq_box = *aeqR; // { 100, 240, 400, 160 };
+    SDL_Rect eq_box = *aeqR;
 
     int padding = 4;
     int bar_width = (eq_box.w - (padding * (sdlApp->conf->aeq.band_count + 1))) / sdlApp->conf->aeq.band_count;
@@ -227,11 +284,24 @@ void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* fon
 
             sdlApp->conf->aeq.levels[active_band] = val;
             set_alsaequal_band(&sdlApp->conf->aeq, active_band, val);
+            event_hndled = 1;
         }
+
+        if (SDL_PointInRect(&mouse_pt, &preSetPopR)) {
+            apply_eq_preset(sdlApp, 0); event_hndled = 1;
+        } else if (SDL_PointInRect(&mouse_pt, &preSetRockR)) {
+            apply_eq_preset(sdlApp, 1); event_hndled = 1;
+        } else if (SDL_PointInRect(&mouse_pt, &preSetJazzR)) {
+            apply_eq_preset(sdlApp, 2); event_hndled = 1;
+        } else if (SDL_PointInRect(&mouse_pt, &preSetFlatR)) {
+            apply_eq_preset(sdlApp, 3); event_hndled = 1;
+        }
+
     } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT)
     {
         is_dragging = 0;
         active_band = -1;
+        event_hndled = 1;
     } else if (event.type == SDL_MOUSEMOTION && is_dragging && active_band != -1)
     {
         int val = (int)((1.0f - ((float)(event.motion.y - eq_box.y) / eq_box.h)) * 100.0f);
@@ -243,6 +313,14 @@ void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* fon
             sdlApp->conf->aeq.levels[active_band] = val;
             set_alsaequal_band(&sdlApp->conf->aeq, active_band, val);
         }
+        event_hndled = 1;
+    } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_RIGHT)
+    {
+        for (int i=0; i < sdlApp->conf->aeq.band_count; i++) {
+            eq_set_band(&sdlApp->conf->aeq, i, 50);
+            sdlApp->conf->aeq.levels[i] = 50;
+        }
+        event_hndled = 1;
     }
 
     SDL_SetRenderDrawColor(sdlApp->renderer, 25, 25, 30, 255);
@@ -273,9 +351,37 @@ void doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* fon
         SDL_SetRenderDrawColor(sdlApp->renderer, 40, 210, 80, 255);
         SDL_RenderFillRect(sdlApp->renderer, &fill_bar);
 
-        snprintf(tbuf, sizeof(tbuf), "%d", sdlApp->conf->aeq.levels[i]);
+        snprintf(tbuf, sizeof(tbuf), "%+.0f", alsa_to_db_float(sdlApp->conf->aeq.levels[i]+16));
         draw_textc(sdlApp->renderer, font, tbuf, bar_x+18, (eq_box.y+eq_box.h)-22, 2, (SDL_Color){255,255,255,255});
     }
+
+
+    // Draw semi-transparent gray outer rectangle
+    SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 128, 128, 128, 100);
+    SDL_RenderFillRect(sdlApp->renderer, &preSetBoxR);
+
+    SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 60, 200);
+    SDL_RenderFillRect(sdlApp->renderer, &preSetPopR);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 100);
+    draw_textc(sdlApp->renderer, font, "Pop", preSetPopR.x+5, preSetPopR.y+12 , 0, (SDL_Color){255,255,255,255});
+
+    SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 60, 200);
+    SDL_RenderFillRect(sdlApp->renderer, &preSetRockR);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 100);
+    draw_textc(sdlApp->renderer, font, "Rock", preSetRockR.x+5, preSetRockR.y+12 , 0, (SDL_Color){255,255,255,255});
+
+    SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 60, 200);
+    SDL_RenderFillRect(sdlApp->renderer, &preSetJazzR);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 100);
+    draw_textc(sdlApp->renderer, font, "Jazz", preSetJazzR.x+5, preSetJazzR.y+12 , 0, (SDL_Color){255,255,255,255});
+
+    SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 60, 200);
+    SDL_RenderFillRect(sdlApp->renderer, &preSetFlatR);
+    SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 100);
+    draw_textc(sdlApp->renderer, font, "Flat", preSetFlatR.x+5, preSetFlatR.y+12 , 0, (SDL_Color){255,255,255,255});
+
+    return event_hndled;
 
 }
 
