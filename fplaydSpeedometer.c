@@ -590,6 +590,11 @@ int scandirs(Playlist *plist)
                 continue;
         }
 
+        if (plist->search != 0) {
+            if (tolower(*entry->d_name) != tolower((char)plist->search))
+                continue;
+        }
+
         // Expand the array using a pointer
         char **tempf = realloc(plist->files,  (plist->count + 1) * sizeof(*plist->files));
         char **tempt = realloc(plist->titles, (plist->count + 1) * sizeof(*plist->titles));

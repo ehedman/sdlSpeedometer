@@ -100,7 +100,7 @@ float auto_scale(float maxDepth)
     return scale;
 }
 
-
+// For doEnvironment()
 float auto_scale_p(float maxVal)
 {
     if(maxVal <= 50) return 50;
@@ -157,6 +157,10 @@ float get_current_volume(sdl2_app *sdlApp)
     return (double)(volume - sdlApp->conf->snd_minv) / (sdlApp->conf->snd_maxv - sdlApp->conf->snd_minv);
 }
 
+/* -------------------------------------------------- */
+/* Functions for the ALSA Equalizer                   */
+/* -------------------------------------------------- */
+
 static float alsa_to_db_float(int alsa_val) {
     return ((float)alsa_val * 72.0f / 100.0f) - 48.0f;
 }
@@ -172,8 +176,8 @@ static void set_alsaequal_band(AlsaEqual *eq, int band, int value)
     snd_mixer_selem_set_playback_volume_all(eq->bands[band], (long)value);
 }
 
-// 1. Deklarera tabellerna FÖRST
-static  int eq_pop[2][10] = {
+// Static pre-sets for the ALSA equalizer.
+static int eq_pop[2][10] = {
     { -1,  2,  4,  3,  0, -1,  1,  3,  4,  3 }, // dB
     { 65, 69, 72, 71, 67, 65, 68, 71, 72, 71 }  // alsaequal (0-100)
 };
@@ -194,11 +198,11 @@ static  int (*eq_presets[3])[10] = {
     eq_jazz   // Index 2: Jazz
 };
 
-// Function that applies the selected genre (0 = Pop, 1 = Rock, 2 = Jazz)
+// Function that applies the selected genre (0 = Pop, 1 = Rock, 2 = Jazz, 3 = Flat)
 static void apply_eq_preset(sdl2_app *sdlApp, int preset_index) {
     if (preset_index < 0 || preset_index > 3) return;
 
-    if (preset_index == 3) {
+    if (preset_index == 3) {    // Go flat
         for (int i=0; i < sdlApp->conf->aeq.band_count; i++) {
             eq_set_band(&sdlApp->conf->aeq, i, 50);
             sdlApp->conf->aeq.levels[i] = 50;
@@ -214,8 +218,8 @@ static void apply_eq_preset(sdl2_app *sdlApp, int preset_index) {
     }
 }
 
-// Show the audio eqalizer
-int doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font)
+// Show the ALSA audio eqalizer
+int doEqalizer(sdl2_app *sdlApp, const SDL_Rect *aeqR, const SDL_Event event, TTF_Font* font)
 {
 
     int event_hndled = 0;
@@ -260,7 +264,7 @@ int doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font
         sdlApp->conf->aeq.is_init = 1;
     }
 
-    SDL_Rect eq_box = *aeqR;
+    const SDL_Rect eq_box = *aeqR;
 
     int padding = 4;
     int bar_width = (eq_box.w - (padding * (sdlApp->conf->aeq.band_count + 1))) / sdlApp->conf->aeq.band_count;
@@ -354,7 +358,6 @@ int doEqalizer(sdl2_app *sdlApp, SDL_Rect *aeqR, SDL_Event event, TTF_Font* font
         snprintf(tbuf, sizeof(tbuf), "%+.0f", alsa_to_db_float(sdlApp->conf->aeq.levels[i]+16));
         draw_textc(sdlApp->renderer, font, tbuf, bar_x+18, (eq_box.y+eq_box.h)-22, 2, (SDL_Color){255,255,255,255});
     }
-
 
     // Draw semi-transparent gray outer rectangle
     SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
@@ -582,7 +585,7 @@ void draw_vector_triangle(SDL_Renderer* renderer, int center_x, int center_y, in
     SDL_RenderFillRect(renderer, &center_dot);
 }
 
-float to_radians(float degrees) { return degrees * ((float)M_PI / 180.0f); }
+static float to_radians(float degrees) { return degrees * ((float)M_PI / 180.0f); }
 float to_degrees(float radians) { return radians * (180.0f / (float)M_PI); }
 
 // Function to normalize angles to 0–360 degrees - doGps()
@@ -601,6 +604,9 @@ Vector2D nav_to_vector(float course_deg, float speed) {
     return vec;
 }
 
+/* -------------------------------------------------- */
+/* Functions for scan_directory()                     */
+/* -------------------------------------------------- */
 
 // Check file extension, case-insensitive
 static int has_extension(const char *name, const char *ext)
@@ -771,7 +777,10 @@ static int filter_dirs(const struct dirent *entry)
     return 0;
 }
 
-// Scan and sort directorys
+/* -------------------------------------------------- */
+/* Functions for scan_directorys()                    */
+/* -------------------------------------------------- */
+
 char *scan_directorys(const int indx, const char *base_path)
 {
 

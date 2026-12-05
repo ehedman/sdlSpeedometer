@@ -2567,6 +2567,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Texture* down =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "down.png");
     SDL_Texture* back =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "back.png");
     SDL_Texture* aeq =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "aeq.png");
+    SDL_Texture* scr =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "search.png");
 
     SDL_Texture* mquit =     IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mquit.png");
     SDL_Texture* muteBar =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mute.png");
@@ -2590,7 +2591,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Rect playR      = {90,h-80,60,60};
 
     SDL_Rect aeqR       = {playR.x-70,  playR.y+10,40,40};
-    SDL_Rect aeqCanvasR = {50, (h/2)-10, 400, 160};
+    SDL_Rect aeqCanvasR = {26, (h/2)-10, 400, 160};
 
     SDL_Rect pauseR     = {playR.x+70,  playR.y,60,60};
     SDL_Rect stopR      = {pauseR.x+70, playR.y,60,60};
@@ -2615,6 +2616,21 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Rect scrl_dn_rect = { rMargin-30, 160, 50, 50 };
     SDL_Rect dbtR = {w-400, h-170, 300, 32};
     SDL_Rect file_click_areas[MVISIBLE_FILES];
+
+    int col = 0;
+    const int searchLetters = 26;
+
+    int mx = 64;
+    SDL_Rect searchBoxEnabledR = {mx, (h/2)-10, 42, 42};
+
+    SDL_Rect searchBoxR = {mx, (h/2)-10, 382, 128 };
+    SDL_Rect searchR[searchLetters];
+    SDL_Rect searchaR = {mx, (h/2)-10, 40, 40};
+    for (int i=0; i < searchLetters; i++) {
+        if (++col > 8) {searchaR.y += 42; searchaR.x = mx; col = 0;}
+        else searchaR.x += 42;
+        searchR[i] = searchaR;
+    }
 
     SDL_Rect mutebarR   = {w-60,h-70,40,40};
 
@@ -2718,6 +2734,9 @@ static int doMedia(sdl2_app *sdlApp)
     DefAlbumArt = IMG_LoadTexture(sdlApp->renderer, path);
 
     int aeq_enabled = 0;
+    int seach_enabled = 0;
+    int searchButton = 0;
+    int in_root_path = 0;
 
     SDL_Event dummy_event;
     while (SDL_PollEvent(&dummy_event)) {
@@ -2813,6 +2832,25 @@ static int doMedia(sdl2_app *sdlApp)
                 }
                 if (SDL_PointInRect(&p, &aeqR) && sdlApp->conf->aeq.is_present) {
                     aeq_enabled = !aeq_enabled;
+                }
+
+                if (SDL_PointInRect(&p, &searchBoxR) && seach_enabled) {
+
+                    for (int i = 0; i < searchLetters; i++) {
+                        if (SDL_PointInRect(&p, &searchR[i])) {
+                            sdlApp->conf->playlist.search = (char)i+0x41;
+                            newDir = 1;
+                            break;
+                        }
+                        if (newDir) break;
+                    }
+                }
+                if (SDL_PointInRect(&p, &searchBoxEnabledR) && searchButton) {
+                    seach_enabled = !seach_enabled;
+                    if (!seach_enabled) {
+                        sdlApp->conf->playlist.search = 0;
+                        newDir = 1;
+                    }
                 }
                 if (SDL_PointInRect(&p, &playR)) {
                     command_push(CMD_PLAY);
@@ -2945,7 +2983,7 @@ static int doMedia(sdl2_app *sdlApp)
                                 strncat(folder_path, "/", sizeof(folder_path)-1);
                                 fullScr_t = fullScr = 0;
                                 command_push(CMD_STOP);
-                                newDir = 1;
+                                newDir = 1;  sdlApp->conf->playlist.search = 0;
                                 left_dirs[left_dirs_indx++] = scrl_offset;
                             } else {
                                 strncpy(current_input, sdlApp->conf->playlist.files[i + scrl_offset], RMAX_FILENAME);
@@ -2982,7 +3020,6 @@ static int doMedia(sdl2_app *sdlApp)
         strftime(msg_tod, sizeof(msg_tod),TIMEDATFMT, localtime(&ct));
 
         if (newDir == 1) {
-
             aeq_enabled = 0;
 
             SDL_Delay(40);
@@ -2993,7 +3030,10 @@ static int doMedia(sdl2_app *sdlApp)
             }
 
             freeEmbeddedArt();
+
+            int search = sdlApp->conf->playlist.search;
             doVaClean(sdlApp);
+            sdlApp->conf->playlist.search = search;
 
             scrl_offset = left_dirs[left_dirs_indx];
             sdlApp->conf->playlist.path = folder_path;
@@ -3058,7 +3098,23 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        if (!fullScr && searchButton) {
+            SDL_RenderCopyEx(sdlApp->renderer, scr, NULL, &searchBoxEnabledR, 0, NULL, SDL_FLIP_NONE);
+        }
+
+        if (seach_enabled && !fullScr) {
+            char sc[sizeof(char)] = { 'A' };
+            for (int i=0; i < searchLetters; i++) {
+                SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
+                SDL_SetRenderDrawColor(sdlApp->renderer, 128, 128, 128, 230);
+                SDL_RenderFillRect(sdlApp->renderer, &searchR[i]);
+                draw_textc(sdlApp->renderer, fontSml, sc, searchR[i].x+16 ,searchR[i].y+16, 0, (SDL_Color){255,255,255,255});
+                sc[0]++;
+            }
+        }
+
         if (fullScr_t) {
+
             // Begin render stuff on this page
             SDL_RenderCopyEx(sdlApp->renderer, play,  NULL, &playR,  0, NULL, SDL_FLIP_NONE);
 
@@ -3180,8 +3236,9 @@ static int doMedia(sdl2_app *sdlApp)
             }
 
             if (strncmp(folder_path, sdlApp->conf->media_path, sizeof(folder_path)-1)) {
+                in_root_path = 0;
                 SDL_RenderCopyEx(sdlApp->renderer, back, NULL, &scrl_bk_rect, 0, NULL, SDL_FLIP_NONE);
-            }
+            } else {in_root_path = 1;}
 
             draw_textc(sdlApp->renderer, fontMsg, msg_tod, 570, 10, 0, color_white);
         }
@@ -3192,8 +3249,6 @@ static int doMedia(sdl2_app *sdlApp)
         static Uint64 paused_total_ms;
         static int player_paused;
         static int pgIndx;
-
-        int f_indx = (h/2)-10;
 
         if (!fullScr)
         {
@@ -3228,7 +3283,6 @@ static int doMedia(sdl2_app *sdlApp)
                 }
 
                 int indx = last_item_y+irow_height+10; const int incr=20;
-                f_indx = indx;
 
                 if (get_audio_clock() > 0.2f)   // Only when playing something
                 {
@@ -3257,7 +3311,9 @@ static int doMedia(sdl2_app *sdlApp)
                         draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.track, 60, indx+=incr, 0, color_black);
                     }
 #endif
+                    
                 }
+                
                 endf:
             } else {
                 track_start_ms = 0;
@@ -3268,9 +3324,16 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        aeqCanvasR.y = last_item_y+30;
+
         if (!fullScr) {
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
         }
+
+        if (in_root_path && !aeq_enabled && !fullScr) {
+            searchButton = 1;
+        } else { searchButton = 0; sdlApp->conf->playlist.search = 0; seach_enabled = 0; }
+
 
         // Load album art
         if (!media_is_video())
@@ -3309,7 +3372,6 @@ static int doMedia(sdl2_app *sdlApp)
         }
 
         if (aeq_enabled && !fullScr) {
-            aeqCanvasR.y = f_indx;
             SDL_Event dummy_event;
             dummy_event.type = 0;
             doEqalizer(sdlApp, &aeqCanvasR, dummy_event, fontSml);
@@ -3401,6 +3463,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(down);
     SDL_DestroyTexture(back);
     SDL_DestroyTexture(aeq);
+    SDL_DestroyTexture(scr);
     SDL_DestroyTexture(mquit);
     SDL_DestroyTexture(muteBar);
     SDL_DestroyTexture(unmuteBar);

@@ -117,6 +117,7 @@ typedef struct
     char track[80];
     char duration[80];
     char comment[80];
+    int search;
 } Playlist;
 
 typedef struct {
