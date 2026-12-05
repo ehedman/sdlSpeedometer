@@ -3103,7 +3103,7 @@ static int doMedia(sdl2_app *sdlApp)
         }
 
         if (seach_enabled && !fullScr) {
-            char sc[sizeof(char)] = { 'A' };
+            char sc[sizeof(char)+1] = { 'A', '\0' };
             for (int i=0; i < searchLetters; i++) {
                 SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
                 SDL_SetRenderDrawColor(sdlApp->renderer, 128, 128, 128, 230);
