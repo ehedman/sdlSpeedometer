@@ -65,12 +65,13 @@ typedef struct
     double audio_start_sec;
     uint64_t last_callback_ticks;
     int is_video;
+    int is_vob;
     int paused;
     int eof;
 
     SDL_mutex *mutex;
 
-    volatile float cur_pos_sec;
+    volatile double  cur_pos_sec;
 
 } AudioBuffer;
 
@@ -80,6 +81,7 @@ typedef struct
 typedef struct
 {
     const char *filename;
+    const char *filepath;
     SDL_atomic_t cancel;
     int64_t exact_seek_pts;
     SDL_atomic_t seek_requested;
@@ -89,6 +91,7 @@ typedef struct
     AVRational video_frame_rate;
     double exact_video_seek_pts;
     int64_t video_frame_count;
+    int real_duration_sec;
 
 
 } DecoderJob;
@@ -103,10 +106,11 @@ typedef struct
     int active;
     int paused;
     int track_no[80];
-    float s_duration;
+    int s_duration;
     char **files;
     char **titles;
     char *path;
+    char mounted_path[PATH_MAX];
     char *apath;
     char title[80];
     char artist[80];
@@ -182,8 +186,9 @@ extern int scandirs(Playlist *plist);
 extern void show_audio_metadata(Playlist *pl);
 extern void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len);
 extern RTSPAudioBuffer rtsp_audio;
-extern void player_set_cur_pos_sec(float s);
-extern float player_get_cur_pos_sec(void);
+extern void player_set_cur_pos_sec(double s);
+extern int player_get_cur_pos_sec(void);
+extern void release_mounted(Playlist *plist);
 
 extern AVFrame *video_queue_peek(VideoQueue *q);
 extern void video_queue_pop(VideoQueue *q);

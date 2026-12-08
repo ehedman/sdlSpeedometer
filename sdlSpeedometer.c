@@ -2703,7 +2703,7 @@ static int doMedia(sdl2_app *sdlApp)
     int left_dirs[200];
     int left_dirs_indx = 0;
     int show_dbtw = 1;
-    float current_position = 0.0f;
+    int current_position = 0;
     player_set_cur_pos_sec(0.0f);
 
     int fullScr = 0;   
@@ -2738,10 +2738,8 @@ static int doMedia(sdl2_app *sdlApp)
     int searchButton = 0;
     int in_root_path = 0;
 
-    SDL_Event dummy_event;
-    while (SDL_PollEvent(&dummy_event)) {
-        // clear the event queue
-    }
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 
     while (running)
     {
@@ -2907,9 +2905,8 @@ static int doMedia(sdl2_app *sdlApp)
                     }
 
                     // Calculate the proportion (0.0 to 1.0) and multiply by the duration
-                    float setval = (float)clicked_x / (float)pgBarR.w;
-                    player_set_cur_pos_sec(roundf(setval * sdlApp->conf->playlist.s_duration));
-
+                    double  setval = (float)clicked_x / (float)pgBarR.w;
+                    player_set_cur_pos_sec(round(setval * sdlApp->conf->playlist.s_duration));
                     command_push(CMD_JUMP);
                 }
                 if (sdlApp->conf->snd_useMixer && !muted) {
@@ -3031,9 +3028,7 @@ static int doMedia(sdl2_app *sdlApp)
 
             freeEmbeddedArt();
 
-            int search = sdlApp->conf->playlist.search;
             doVaClean(sdlApp);
-            sdlApp->conf->playlist.search = search;
 
             scrl_offset = left_dirs[left_dirs_indx];
             sdlApp->conf->playlist.path = folder_path;
@@ -3535,7 +3530,6 @@ static int doMediaByCover(sdl2_app *sdlApp)
     int w, h;
     SDL_GetWindowSize(sdlApp->window, &w, &h);
 
-    SDL_Rect pictBarR = {45,30,140,140};
     SDL_Rect mquitR     = {w-75, h-40 ,64,30};
 
     int pic_indx = 0;
@@ -3595,11 +3589,6 @@ static int doMediaByCover(sdl2_app *sdlApp)
                     } else {
                         p.x = e.button.x;
                         p.y = e.button.y;
-                    }
-
-                    if (SDL_PointInRect(&p, &pictBarR)) {
-                        running = 0;
-                        continue;
                     }
 
                     if (SDL_PointInRect(&p, &mquitR)) {

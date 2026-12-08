@@ -68,6 +68,12 @@ void draw_text(SDL_Renderer *r, TTF_Font *font, const char *txt, int x, int y)
 // Prepare for a new playlist - doMedia()
 void doVaClean(sdl2_app *sdlApp)
 {
+    // Release any mounted DVD (.iso) image
+    release_mounted(&sdlApp->conf->playlist);
+
+    // Keep this one
+    int search = sdlApp->conf->playlist.search;
+
     if (!sdlApp->conf->playlist.count) {
         memset(&sdlApp->conf->playlist, 0 , sizeof(Playlist));
         return;
@@ -87,6 +93,8 @@ void doVaClean(sdl2_app *sdlApp)
     free(sdlApp->conf->playlist.titles);
 
     memset(&sdlApp->conf->playlist, 0 , sizeof(Playlist));
+
+    sdlApp->conf->playlist.search = search;
 }
 
 // Plotting aid in doEnvironment()
@@ -638,6 +646,7 @@ static int is_audio_file(const char *name)
            has_extension(name, ".mpg")  ||
            has_extension(name, ".mkv")  ||
            has_extension(name, ".wma")  ||
+           has_extension(name, ".iso")  ||
            has_extension(name, ".VOB")  ||
            has_extension(name, ".wav");
 }
@@ -1072,6 +1081,7 @@ void video_renderer_cleanup(VideoRenderer *vr)
 SDL_Rect calculate_aspect_rect(SDL_Rect box, int video_w, int video_h)
 {
     SDL_Rect dst = box;
+
     if (video_w <= 0 || video_h <= 0) {
         return dst;
     }
@@ -1085,13 +1095,13 @@ SDL_Rect calculate_aspect_rect(SDL_Rect box, int video_w, int video_h)
         dst.h = (int)(box.w / video_aspect);
         dst.x = box.x;
         dst.y = box.y + (box.h - dst.h) / 2;
-    } else {
+    } /*else {
         // The video is narrower/taller than the frame (black bars on the left/right)
         dst.h = box.h;
         dst.w = (int)(box.h * video_aspect);
         dst.x = box.x + (box.w - dst.w) / 2;
         dst.y = box.y;
-    }
+    } */
 
     return dst;
 }
