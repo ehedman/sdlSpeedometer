@@ -2758,6 +2758,7 @@ static int doMedia(sdl2_app *sdlApp)
 
         SDL_LockMutex(sdlApp->conf->nm_mutex);
 
+        // Show nav data as a video overlay box
         // HDG - The direction the bow points
         if (!(ct - cnmea.hdg_ts > S_TIMEOUT))
             sprintf(msg_hdg, "HDG: %.0f", cnmea.hdg);
@@ -2785,9 +2786,8 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_Point p;
 
             if (sdlApp->conf->aeq.is_present && aeq_enabled && e.type != SDL_QUIT) {
-
+                // Check if the event was meant for the equalizer
                 if (doEqalizer(sdlApp, &aeqCanvasR, e, fontSml)) continue;
-
             }
 
             if(e.type==SDL_QUIT) {
@@ -3097,6 +3097,7 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, scr, NULL, &searchBoxEnabledR, 0, NULL, SDL_FLIP_NONE);
         }
 
+        // Show the search dialogue
         if (seach_enabled && !fullScr) {
             char sc[sizeof(char)+1] = { 'A', '\0' };
             for (int i=0; i < searchLetters; i++) {
@@ -3118,7 +3119,7 @@ static int doMedia(sdl2_app *sdlApp)
             }
 
             if (apause) {
-                // Set the texture's alpha to, for example, 100 (0 = completely invisible, 255 = completely visible)
+                // Set the pause texture's alpha
                 SDL_SetTextureAlphaMod(pause, 100);
             } else {
                 // Restore to full visibility when the pause is over
@@ -3129,16 +3130,19 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, stop,  NULL, &stopR,  0, NULL, SDL_FLIP_NONE);
             SDL_RenderCopyEx(sdlApp->renderer, next,  NULL, &nextR,  0, NULL, SDL_FLIP_NONE);
             SDL_RenderCopyEx(sdlApp->renderer, prev,  NULL, &prevR,  0, NULL, SDL_FLIP_NONE);
-            if (sdlApp->conf->snd_showMixer) {
+
+            if (sdlApp->conf->snd_showMixer)
+            {
                 SDL_RenderCopyEx(sdlApp->renderer, vup,   NULL, &vupR,   0, NULL, SDL_FLIP_NONE);
                 SDL_RenderCopyEx(sdlApp->renderer, vdown, NULL, &vdownR, 0, NULL, SDL_FLIP_NONE);
-                if (volume_show) {
+                if (volume_show)
+                {
                     char buf[10];
                     snprintf(buf, sizeof(buf), "%.0f%c", volume_show*100, '%');
                     draw_textc(sdlApp->renderer, fontSml, buf, vdpR.x, vdpR.y , 2, color_white);
                 }
-                
             }
+
             SDL_RenderCopyEx(sdlApp->renderer, mquit, NULL, &mquitR, 0, NULL, SDL_FLIP_NONE);
 
             if (muted == 0) {
@@ -3154,7 +3158,7 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (!fullScr) {
 
-            // Draw file selector
+            // Draw the clickable file selector
             for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++)
             {
                 int item_y = 40 + (i * irow_height);
@@ -3279,7 +3283,7 @@ static int doMedia(sdl2_app *sdlApp)
 
                 int indx = last_item_y+irow_height+10; const int incr=20;
 
-                if (get_audio_clock() > 0.2f)   // Only when playing something
+                if (get_audio_clock() > 0.2f)   // Show meta data only when playing something
                 {
                     if (strlen(sdlApp->conf->playlist.title)) {
                         sdlApp->conf->playlist.title[40] = '\0';
@@ -3325,18 +3329,20 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
         }
 
+        // Show search button only on media root level
         if (in_root_path && !aeq_enabled && !fullScr) {
             searchButton = 1;
         } else { searchButton = 0; sdlApp->conf->playlist.search = 0; seach_enabled = 0; }
 
 
-        // Load album art
+        // Load album art from file
         if (!media_is_video())
         {
             if (albumArt == NULL)
                 albumArt = IMG_LoadTexture(sdlApp->renderer, albumArtPath);
         }
 
+        // Show album art from file or embedded in the media file itself
         if (!fullScr && !media_is_video())
         {
             if (albumArt != NULL) {
@@ -3349,6 +3355,7 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        // Show the progress bar
         if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && sdlApp->conf->playlist.active && !aeq_enabled)
         {
         
@@ -3366,6 +3373,7 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        // Show the equalizer
         if (aeq_enabled && !fullScr) {
             SDL_Event dummy_event;
             dummy_event.type = 0;
@@ -3411,6 +3419,10 @@ static int doMedia(sdl2_app *sdlApp)
                 SDL_RenderFillRect(sdlApp->renderer, &navBoxR);
                 navBoxR.h = oh;
             }
+        }
+
+        if (fullScr && !sdlApp->conf->playlist.active) {
+            fullScr = 0;
         }
 
         SDL_RenderPresent(sdlApp->renderer);

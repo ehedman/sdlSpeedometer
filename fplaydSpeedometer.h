@@ -65,10 +65,8 @@ typedef struct
     double audio_start_sec;
     uint64_t last_callback_ticks;
     int is_video;
-    int is_vob;
     int paused;
     int eof;
-
     SDL_mutex *mutex;
 
     volatile double  cur_pos_sec;
@@ -92,7 +90,7 @@ typedef struct
     double exact_video_seek_pts;
     int64_t video_frame_count;
     int real_duration_sec;
-
+    int is_vob;
 
 } DecoderJob;
 

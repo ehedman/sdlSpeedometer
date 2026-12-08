@@ -570,8 +570,9 @@ void show_audio_metadata(Playlist *pl)
 
     int64_t seconds = -1;
     int64_t r_seconds = -1;
-    static int last_hash = -1;
     static int last_r_seconds = -1;
+    static uint32_t last_hash = -1;
+    uint32_t cur_hash = hash_path(g_fmt_ctx->url);
     static char folder[80];
 
     // Duration is expressed in AV_TIME_BASE units (microseconds)
@@ -613,15 +614,11 @@ void show_audio_metadata(Playlist *pl)
     // Preliminary duration
     r_seconds = seconds;
 
-    int len = strlen(g_fmt_ctx->url);
-
-    // First, verify that the string has at least 4 characters
-    // .. and that we execute this only once per VOB.
-    if (len >= 4 && last_hash != hash_path(g_fmt_ctx->url))
+    // Check if we re playing DVD VOBs.
+    if (last_hash != cur_hash)
     {
-        if (strcmp(g_fmt_ctx->url + len - 4, ".VOB") == 0)
-        {   // Check if we re playing DVD VOBs.
-
+        if (g_current_job->is_vob)
+        {
             if (g_current_job->real_duration_sec) {
                 last_r_seconds = r_seconds = g_current_job->real_duration_sec;
                 last_hash = hash_path(g_fmt_ctx->url);
@@ -634,7 +631,7 @@ void show_audio_metadata(Playlist *pl)
             while (start > 0 && path[start - 1] != '/') { start--; }
             snprintf(folder, sizeof(folder), "Album:    %.*s", (int)(len - start), path + start);
         }
-    } else if (last_hash == hash_path(g_fmt_ctx->url) && last_r_seconds != -1) {
+    } else if (last_hash == cur_hash && last_r_seconds != -1) {
         r_seconds = last_r_seconds;
         strncpy(pl->album, folder, sizeof(folder)-1);
     }
@@ -1516,6 +1513,8 @@ static int decoder_thread(void *arg)
 
     SwrContext *swr = NULL;
 
+    job->is_vob = 0;
+
     int audio_stream = -1;
     int video_stream = -1;
 
@@ -1588,7 +1587,6 @@ static int decoder_thread(void *arg)
     {
         //printf("// Video file with audio (e.g., .mp4, .mkv)\n");
         audio.is_video = 1; // Video with audio
-        audio.is_vob = 0;   // VOB DVD?
 
         if (strcmp(job->filename + strlen(job->filename) - 4, ".VOB") == 0)
         {
@@ -1605,7 +1603,7 @@ static int decoder_thread(void *arg)
                 {
                     job->real_duration_sec = get_single_vob_duration_from_ifo(dvd, job->filepath, vts_num, vob_chunk);
                     DVDClose(dvd);
-                    audio.is_vob = 1;
+                    job->is_vob = 1;
                 }
             }
         }
@@ -1698,7 +1696,7 @@ static int decoder_thread(void *arg)
             int seek_ok = 0;
 
             // Check whether it is a VOB file (for which we have real_duration_sec from the IFO)
-            if (audio.is_vob && job->real_duration_sec > 0)
+            if (job->is_vob && job->real_duration_sec > 0)
             {
                 int64_t file_size = avio_size(fmt->pb);
                 if (file_size > 0) {
