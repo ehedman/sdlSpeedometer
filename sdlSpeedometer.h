@@ -396,7 +396,7 @@ extern void draw_text_r(SDL_Renderer* renderer, const char* text, int x, int y,
     int scale, const unsigned char font8x8[][8]);
 
 extern void draw_progress_bar(SDL_Renderer *renderer, int x, int y, int width, int height,
-    double position, double duration);
+    double position, const Playlist *pl);
 
 extern void draw_vector_triangle(SDL_Renderer* renderer, int center_x, int center_y, int radius,
     float hdg, float stw, float cog, float sog, float set, float dft);

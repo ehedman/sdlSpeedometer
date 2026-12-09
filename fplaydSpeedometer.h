@@ -16,6 +16,8 @@
 #define IFO_PROVIDER_ID_OFFSET 0x40
 #define IFO_PROVIDER_ID_LEN    32
 
+#define JOB_TICKS_MARKS     100
+
 /* -------------------------------------------------- */
 /* Commands                                           */
 /* -------------------------------------------------- */
@@ -90,6 +92,8 @@ typedef struct
     double exact_video_seek_pts;
     int64_t video_frame_count;
     int real_duration_sec;
+    int ticks[JOB_TICKS_MARKS];
+    int num_ticks;
     int is_vob;
 
 } DecoderJob;
@@ -119,6 +123,8 @@ typedef struct
     char track[80];
     char duration[80];
     char comment[80];
+    int ticks[256];
+    int num_ticks;
     int search;
 } Playlist;
 

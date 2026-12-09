@@ -3370,7 +3370,7 @@ static int doMedia(sdl2_app *sdlApp)
             draw_textc(sdlApp->renderer, fontMsg, buf, pgBarR.x+pgBarR.w+10, pgBarR.y+6, 0, color_white);
 
             if (strlen(sdlApp->conf->playlist.duration)) {
-                draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, current_position, sdlApp->conf->playlist.s_duration);
+                draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, current_position, &sdlApp->conf->playlist);
             }
         }
 

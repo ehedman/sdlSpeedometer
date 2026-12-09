@@ -996,19 +996,19 @@ int scan_directory(const char *base_path_next, CoverList *list)
 // Media progress bar - doMedia()
 void draw_progress_bar(SDL_Renderer *renderer,
                        int x, int y, int width, int height,
-                       double position, double duration)
+                       double position, const Playlist *pl)
 {
-    if (duration <= 0.0)
+    if (pl->s_duration <= 0.0)
         return;
 
     // Restrict the position to a valid range
     if (position < 0.0)
         position = 0.0;
 
-    if (position > duration)
-        position = duration;
+    if (position > pl->s_duration )
+        position = pl->s_duration ;
 
-    double ratio = position / duration;
+    double ratio = position / pl->s_duration ;
     int progress_width = (int)(width * ratio);
 
     SDL_Rect background = { x, y, width, height };
@@ -1036,6 +1036,28 @@ void draw_progress_bar(SDL_Renderer *renderer,
 
     if (progress_width > 0)
         SDL_RenderFillRect(renderer, &marker);
+
+    for (int i = 0; i < pl->num_ticks; i++)
+    {
+        double ratio_t = (double)pl->ticks[i] / pl->s_duration ;
+        int progress_width_t = (int)(width * ratio_t);
+
+        if ((double)pl->ticks[i] < 0.0)
+            continue;
+
+        if ((double)pl->ticks[i] > pl->s_duration )
+           continue;
+
+        SDL_Rect tick_marker = {
+            x+ progress_width_t - 2,
+            y - 3,
+            4,
+            height + 6
+            };
+
+            SDL_SetRenderDrawColor(renderer, 10, 255, 10, 255);
+            SDL_RenderFillRect(renderer, &tick_marker);
+    }
 
     // Thin frame
     SDL_SetRenderDrawColor(renderer, 20, 50, 75, 255);
