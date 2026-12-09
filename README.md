@@ -67,7 +67,8 @@ sdlSpeedometer has also a built-in RFB (VNC) server function so that an external
 
 ### Note on the Media Player
 - The media player features a layout designed for touchscreens and is well-suited for small screens and large fingers.
-- The Player plays both video and audio from these file extensions: flac, mp3, wav, avi, mp4, m4a, mkv, wma and VOB.
+- The Player plays both video and audio from these file extensions: flac, mp3, wav, avi, mp4, m4a, mkv, wma, iso and VOB.
+- For *.iso, a DVD image file, it plays the VOBs in the right order but there is no support for DVD menu navigation.
 - The player requires the -A option at application start.
 
 ### Notes on VNC
@@ -103,8 +104,8 @@ The SDL2 packages needed are:
 ### Library dependencies from Debian repos
 - sudo apt install libcurl4-gnutls-dev i2c-tools libi2c-dev sqlite3 libsqlite3-dev libpng-dev
 - sudo apt install libtiff5-dev libjpeg-dev libfreetype6-dev libts-dev libinput-dev
-- sudo apt install libavformat-dev libavcodec-dev libavutil-dev libswscale-dev 
-- sudo apt install libswresample-dev ffmpeg v4l-utils libgles2-mesa-dev
+- sudo apt install libavformat-dev libavcodec-dev libavutil-dev libasound2-plugin-equal libswscale-dev 
+- sudo apt install libswresample-dev ffmpeg v4l-utils libgles2-mesa-dev libdvdread-dev
 
 ### External applications to be launched from sdlSpeedometer
 - sudo apt install xygrib-maps xygrib

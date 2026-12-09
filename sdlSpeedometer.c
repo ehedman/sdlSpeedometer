@@ -2524,7 +2524,7 @@ static int doRecord(sdl2_app *sdlApp, configuration *configParams)
         Uint64 now = SDL_GetTicks64();
         if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
             sd_notify(0, "WATCHDOG=1");
-            sdlApp->conf->last_watchdog_tick = now; // Nollställ timern till nuvarande tidpunkt
+            sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
         }
 
         SDL_Delay(60);
@@ -2551,6 +2551,7 @@ static int doMedia(sdl2_app *sdlApp)
     struct stat stats;
     char curDir[PATH_MAX];
 
+    TTF_Font* fontSml = TTF_OpenFont(sdlApp->fontPath, 14);
     TTF_Font* fontMsg = TTF_OpenFont(sdlApp->fontPath, 16);
     TTF_Font* fontWar = TTF_OpenFont(sdlApp->fontPath, 32);
 
@@ -2565,6 +2566,8 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Texture* up =    IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "up.png");
     SDL_Texture* down =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "down.png");
     SDL_Texture* back =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "back.png");
+    SDL_Texture* aeq =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "aeq.png");
+    SDL_Texture* scr =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "search.png");
 
     SDL_Texture* mquit =     IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mquit.png");
     SDL_Texture* muteBar =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mute.png");
@@ -2585,13 +2588,18 @@ static int doMedia(sdl2_app *sdlApp)
     int w, h;
     SDL_GetWindowSize(sdlApp->window, &w, &h);
 
-    SDL_Rect playR      = {90,h-80,60,60}; 
+    SDL_Rect playR      = {90,h-80,60,60};
+
+    SDL_Rect aeqR       = {playR.x-70,  playR.y+10,40,40};
+    SDL_Rect aeqCanvasR = {26, (h/2)-10, 400, 160};
+
     SDL_Rect pauseR     = {playR.x+70,  playR.y,60,60};
     SDL_Rect stopR      = {pauseR.x+70, playR.y,60,60};
     SDL_Rect prevR      = {stopR.x+70,  playR.y,60,60};
     SDL_Rect nextR      = {prevR.x+70,  playR.y,60,60};
     SDL_Rect vdownR     = {nextR.x+90,  playR.y,60,60};
     SDL_Rect vupR       = {vdownR.x+70, playR.y,60,60};
+    SDL_Rect vdpR       = {vdownR.x+66, playR.y-16,60,60};
     SDL_Rect mquitR     = {vupR.x+100,  playR.y,60,60};
     SDL_Rect arttBoxR   = {w-230,60,200,200};
     SDL_Rect sliderR    = {10, 40, 30, 200};
@@ -2603,11 +2611,26 @@ static int doMedia(sdl2_app *sdlApp)
     int rMargin = w/2+100;
     int scrl_offset = 0;
     SDL_Rect pgBarR       = { 300, 355, 364, 22 };
-    SDL_Rect scrl_bk_rect = { rMargin-30, 60,  50, 50 };
-    SDL_Rect scrl_up_rect = { rMargin-30, 120, 50, 50 };
-    SDL_Rect scrl_dn_rect = { rMargin-30, 180, 50, 50 };
+    SDL_Rect scrl_bk_rect = { rMargin-30, 40,  50, 50 };
+    SDL_Rect scrl_up_rect = { rMargin-30, 100, 50, 50 };
+    SDL_Rect scrl_dn_rect = { rMargin-30, 160, 50, 50 };
     SDL_Rect dbtR = {w-400, h-170, 300, 32};
     SDL_Rect file_click_areas[MVISIBLE_FILES];
+
+    int col = 0;
+    const int searchLetters = 26;
+
+    int mx = 64;
+    SDL_Rect searchBoxEnabledR = {mx, (h/2)-10, 42, 42};
+
+    SDL_Rect searchBoxR = {mx, (h/2)-10, 382, 128 };
+    SDL_Rect searchR[searchLetters];
+    SDL_Rect searchaR = {mx, (h/2)-10, 40, 40};
+    for (int i=0; i < searchLetters; i++) {
+        if (++col > 8) {searchaR.y += 42; searchaR.x = mx; col = 0;}
+        else searchaR.x += 42;
+        searchR[i] = searchaR;
+    }
 
     SDL_Rect mutebarR   = {w-60,h-70,40,40};
 
@@ -2675,11 +2698,12 @@ static int doMedia(sdl2_app *sdlApp)
     }
 
     float volume_rel = volume_percent;
+    float volume_show = volume_percent;
 
     int left_dirs[200];
     int left_dirs_indx = 0;
     int show_dbtw = 1;
-    float current_position = 0.0f;
+    int current_position = 0;
     player_set_cur_pos_sec(0.0f);
 
     int fullScr = 0;   
@@ -2709,10 +2733,13 @@ static int doMedia(sdl2_app *sdlApp)
     snprintf(path, sizeof(path)-1, "%s/%s%s", curDir, IMAGE_PATH, DEF_ACOVER);
     DefAlbumArt = IMG_LoadTexture(sdlApp->renderer, path);
 
-    SDL_Event dummy_event;
-    while (SDL_PollEvent(&dummy_event)) {
-        // clear the event queue
-    }
+    int aeq_enabled = 0;
+    int seach_enabled = 0;
+    int searchButton = 0;
+    int in_root_path = 0;
+
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 
     while (running)
     {
@@ -2731,6 +2758,7 @@ static int doMedia(sdl2_app *sdlApp)
 
         SDL_LockMutex(sdlApp->conf->nm_mutex);
 
+        // Show nav data as a video overlay box
         // HDG - The direction the bow points
         if (!(ct - cnmea.hdg_ts > S_TIMEOUT))
             sprintf(msg_hdg, "HDG: %.0f", cnmea.hdg);
@@ -2756,6 +2784,11 @@ static int doMedia(sdl2_app *sdlApp)
          while(SDL_PollEvent(&e)) {
 
             SDL_Point p;
+
+            if (sdlApp->conf->aeq.is_present && aeq_enabled && e.type != SDL_QUIT) {
+                // Check if the event was meant for the equalizer
+                if (doEqalizer(sdlApp, &aeqCanvasR, e, fontSml)) continue;
+            }
 
             if(e.type==SDL_QUIT) {
                 running=0;
@@ -2794,6 +2827,28 @@ static int doMedia(sdl2_app *sdlApp)
                     p = (SDL_Point){ x, y };
                 } else {
                     p = (SDL_Point){e.button.x, e.button.y};
+                }
+                if (SDL_PointInRect(&p, &aeqR) && sdlApp->conf->aeq.is_present) {
+                    aeq_enabled = !aeq_enabled;
+                }
+
+                if (SDL_PointInRect(&p, &searchBoxR) && seach_enabled) {
+
+                    for (int i = 0; i < searchLetters; i++) {
+                        if (SDL_PointInRect(&p, &searchR[i])) {
+                            sdlApp->conf->playlist.search = (char)i+0x41;
+                            newDir = 1;
+                            break;
+                        }
+                        if (newDir) break;
+                    }
+                }
+                if (SDL_PointInRect(&p, &searchBoxEnabledR) && searchButton) {
+                    seach_enabled = !seach_enabled;
+                    if (!seach_enabled) {
+                        sdlApp->conf->playlist.search = 0;
+                        newDir = 1;
+                    }
                 }
                 if (SDL_PointInRect(&p, &playR)) {
                     command_push(CMD_PLAY);
@@ -2850,21 +2905,21 @@ static int doMedia(sdl2_app *sdlApp)
                     }
 
                     // Calculate the proportion (0.0 to 1.0) and multiply by the duration
-                    float setval = (float)clicked_x / (float)pgBarR.w;
-                    player_set_cur_pos_sec(roundf(setval * sdlApp->conf->playlist.s_duration));
-
+                    double  setval = (float)clicked_x / (float)pgBarR.w;
+                    player_set_cur_pos_sec(round(setval * sdlApp->conf->playlist.s_duration));
                     command_push(CMD_JUMP);
                 }
                 if (sdlApp->conf->snd_useMixer && !muted) {
 
                     if (SDL_PointInRect(&p, &vupR)) {
-
                         volume_rel += 0.1f;
                         if (volume_rel < 0.0f) volume_rel = 0.0f;
                         if (volume_rel > 1.0f) volume_rel = 1.0f;
 
-                        volume_percent = volume_rel;
+                        volume_show = volume_percent = volume_rel;
                         set_alsa_volume(sdlApp, volume_percent);
+                        // Callback volume control for HDMI devices i.e use_sw_vol
+                        sdlApp->conf->udata->volume = volume_rel;
 
                     } else if (SDL_PointInRect(&p, &vdownR)) {
 
@@ -2872,8 +2927,9 @@ static int doMedia(sdl2_app *sdlApp)
                         if (volume_rel < 0.0f) volume_rel = 0.0f;
                         if (volume_rel > 1.0f) volume_rel = 1.0f;
 
-                        volume_percent = volume_rel;
+                        volume_show = volume_percent = volume_rel;
                         set_alsa_volume(sdlApp, volume_percent);
+                        sdlApp->conf->udata->volume = volume_rel;
                     }
                 }
 
@@ -2924,7 +2980,7 @@ static int doMedia(sdl2_app *sdlApp)
                                 strncat(folder_path, "/", sizeof(folder_path)-1);
                                 fullScr_t = fullScr = 0;
                                 command_push(CMD_STOP);
-                                newDir = 1;
+                                newDir = 1;  sdlApp->conf->playlist.search = 0;
                                 left_dirs[left_dirs_indx++] = scrl_offset;
                             } else {
                                 strncpy(current_input, sdlApp->conf->playlist.files[i + scrl_offset], RMAX_FILENAME);
@@ -2961,10 +3017,7 @@ static int doMedia(sdl2_app *sdlApp)
         strftime(msg_tod, sizeof(msg_tod),TIMEDATFMT, localtime(&ct));
 
         if (newDir == 1) {
-
-            while (command_push(CMD_STOP) < 0) {
-                SDL_Delay(40);
-            }
+            aeq_enabled = 0;
 
             SDL_Delay(40);
 
@@ -2974,6 +3027,7 @@ static int doMedia(sdl2_app *sdlApp)
             }
 
             freeEmbeddedArt();
+
             doVaClean(sdlApp);
 
             scrl_offset = left_dirs[left_dirs_indx];
@@ -3039,12 +3093,33 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        if (!fullScr && searchButton) {
+            SDL_RenderCopyEx(sdlApp->renderer, scr, NULL, &searchBoxEnabledR, 0, NULL, SDL_FLIP_NONE);
+        }
+
+        // Show the search dialogue
+        if (seach_enabled && !fullScr) {
+            char sc[sizeof(char)+1] = { 'A', '\0' };
+            for (int i=0; i < searchLetters; i++) {
+                SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
+                SDL_SetRenderDrawColor(sdlApp->renderer, 128, 128, 128, 230);
+                SDL_RenderFillRect(sdlApp->renderer, &searchR[i]);
+                draw_textc(sdlApp->renderer, fontSml, sc, searchR[i].x+16 ,searchR[i].y+16, 0, (SDL_Color){255,255,255,255});
+                sc[0]++;
+            }
+        }
+
         if (fullScr_t) {
+
             // Begin render stuff on this page
             SDL_RenderCopyEx(sdlApp->renderer, play,  NULL, &playR,  0, NULL, SDL_FLIP_NONE);
 
+            if (sdlApp->conf->aeq.is_present && !fullScr) {
+                SDL_RenderCopyEx(sdlApp->renderer, aeq,  NULL, &aeqR,  0, NULL, SDL_FLIP_NONE);
+            }
+
             if (apause) {
-                // Set the texture's alpha to, for example, 100 (0 = completely invisible, 255 = completely visible)
+                // Set the pause texture's alpha
                 SDL_SetTextureAlphaMod(pause, 100);
             } else {
                 // Restore to full visibility when the pause is over
@@ -3055,10 +3130,19 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, stop,  NULL, &stopR,  0, NULL, SDL_FLIP_NONE);
             SDL_RenderCopyEx(sdlApp->renderer, next,  NULL, &nextR,  0, NULL, SDL_FLIP_NONE);
             SDL_RenderCopyEx(sdlApp->renderer, prev,  NULL, &prevR,  0, NULL, SDL_FLIP_NONE);
-            if (sdlApp->conf->snd_showMixer) {
+
+            if (sdlApp->conf->snd_showMixer)
+            {
                 SDL_RenderCopyEx(sdlApp->renderer, vup,   NULL, &vupR,   0, NULL, SDL_FLIP_NONE);
                 SDL_RenderCopyEx(sdlApp->renderer, vdown, NULL, &vdownR, 0, NULL, SDL_FLIP_NONE);
+                if (volume_show)
+                {
+                    char buf[10];
+                    snprintf(buf, sizeof(buf), "%.0f%c", volume_show*100, '%');
+                    draw_textc(sdlApp->renderer, fontSml, buf, vdpR.x, vdpR.y , 2, color_white);
+                }
             }
+
             SDL_RenderCopyEx(sdlApp->renderer, mquit, NULL, &mquitR, 0, NULL, SDL_FLIP_NONE);
 
             if (muted == 0) {
@@ -3074,7 +3158,7 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (!fullScr) {
 
-            // Draw file selector
+            // Draw the clickable file selector
             for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++)
             {
                 int item_y = 40 + (i * irow_height);
@@ -3089,9 +3173,10 @@ static int doMedia(sdl2_app *sdlApp)
                 SDL_SetRenderDrawColor(sdlApp->renderer, 45, 45, 45, 255);
                 SDL_RenderFillRect(sdlApp->renderer, &file_click_areas[i]);
                 SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 255);
-     
+
                 //  Highlight the current row just clicked and/or advance scrl_offset if auto-play ++
-                if (sdlApp->conf->playlist.active && sdlApp->conf->playlist.index - scrl_offset >=0 && sdlApp->conf->playlist.index - scrl_offset < MVISIBLE_FILES)
+                if (SDL_AtomicGet(&sdlApp->conf->playlist.active) && sdlApp->conf->playlist.index - scrl_offset >=0
+                    && sdlApp->conf->playlist.index - scrl_offset < MVISIBLE_FILES)
                 {
                     SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
                     SDL_SetRenderDrawColor(sdlApp->renderer, 255 , 255, 255, 22);
@@ -3151,8 +3236,9 @@ static int doMedia(sdl2_app *sdlApp)
             }
 
             if (strncmp(folder_path, sdlApp->conf->media_path, sizeof(folder_path)-1)) {
+                in_root_path = 0;
                 SDL_RenderCopyEx(sdlApp->renderer, back, NULL, &scrl_bk_rect, 0, NULL, SDL_FLIP_NONE);
-            }
+            } else {in_root_path = 1;}
 
             draw_textc(sdlApp->renderer, fontMsg, msg_tod, 570, 10, 0, color_white);
         }
@@ -3167,7 +3253,7 @@ static int doMedia(sdl2_app *sdlApp)
         if (!fullScr)
         {
             // Draw now playing fields whit meta data
-            if (sdlApp->conf->playlist.active)
+            if (SDL_AtomicGet(&sdlApp->conf->playlist.active) && !aeq_enabled)
             {
                 // Fetch meta data and show them
                 show_audio_metadata(&sdlApp->conf->playlist);
@@ -3196,9 +3282,9 @@ static int doMedia(sdl2_app *sdlApp)
                     pause_start_ms = 0;
                 }
 
-                int  indx = last_item_y+irow_height+10; const int incr=20;
+                int indx = last_item_y+irow_height+10; const int incr=20;
 
-                if (get_audio_clock() > 0.2f)   // Only when playing something
+                if (get_audio_clock() > 0.2f)   // Show meta data only when playing something
                 {
                     if (strlen(sdlApp->conf->playlist.title)) {
                         sdlApp->conf->playlist.title[40] = '\0';
@@ -3225,7 +3311,9 @@ static int doMedia(sdl2_app *sdlApp)
                         draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.track, 60, indx+=incr, 0, color_black);
                     }
 #endif
+                    
                 }
+                
                 endf:
             } else {
                 track_start_ms = 0;
@@ -3236,17 +3324,26 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        aeqCanvasR.y = last_item_y+30;
+
         if (!fullScr) {
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
         }
 
-        // Load album art
+        // Show search button only on media root level
+        if (in_root_path && !aeq_enabled && !fullScr) {
+            searchButton = 1;
+        } else { searchButton = 0; sdlApp->conf->playlist.search = 0; seach_enabled = 0; }
+
+
+        // Load album art from file
         if (!media_is_video())
         {
             if (albumArt == NULL)
                 albumArt = IMG_LoadTexture(sdlApp->renderer, albumArtPath);
         }
 
+        // Show album art from file or embedded in the media file itself
         if (!fullScr && !media_is_video())
         {
             if (albumArt != NULL) {
@@ -3259,7 +3356,8 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
-        if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && sdlApp->conf->playlist.active)
+        // Show the progress bar
+        if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && SDL_AtomicGet(&sdlApp->conf->playlist.active) && !aeq_enabled)
         {
         
             current_position = player_get_cur_pos_sec();
@@ -3274,6 +3372,13 @@ static int doMedia(sdl2_app *sdlApp)
             if (strlen(sdlApp->conf->playlist.duration)) {
                 draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, current_position, sdlApp->conf->playlist.s_duration);
             }
+        }
+
+        // Show the equalizer
+        if (aeq_enabled && !fullScr) {
+            SDL_Event dummy_event;
+            dummy_event.type = 0;
+            doEqalizer(sdlApp, &aeqCanvasR, dummy_event, fontSml);
         }
 
         if (!(ct - cnmea.dbt_ts > S_TIMEOUT) && cnmea.dbt <= warn.depthw && ct % 5 && show_dbtw)
@@ -3317,26 +3422,30 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        if (fullScr && !SDL_AtomicGet(&sdlApp->conf->playlist.active)) {
+            fullScr = 0;
+        }
+
         SDL_RenderPresent(sdlApp->renderer);
 
         Uint64 now = SDL_GetTicks64();
         if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
             sd_notify(0, "WATCHDOG=1");
-            sdlApp->conf->last_watchdog_tick = now; // Nollställ timern till nuvarande tidpunkt
+            sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
         }
 
         if (vr.texture == NULL) 
             SDL_Delay(60);
     }
 
-    int retry = 20;
-    while (command_push(CMD_SHUTDOWN) < 0) {
+    int retry =(WATCHDOG_INTERVAL_MS/1000)+1;  // Force a watchdog time-out
+    while (command_push(CMD_STOP) < 0) {
         if (!--retry) break;
-        SDL_Delay(40);
+        SDL_Delay(1000);
     }
 
     if (!retry) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia: Shutdown failed"); 
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia: STOP failed"); 
     }
 
     doVaClean(sdlApp);
@@ -3347,6 +3456,7 @@ static int doMedia(sdl2_app *sdlApp)
 
     chdir(curDir);
 
+    TTF_CloseFont(fontSml);
     TTF_CloseFont(fontMsg);
     TTF_CloseFont(fontWar);
 
@@ -3360,6 +3470,8 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(up);
     SDL_DestroyTexture(down);
     SDL_DestroyTexture(back);
+    SDL_DestroyTexture(aeq);
+    SDL_DestroyTexture(scr);
     SDL_DestroyTexture(mquit);
     SDL_DestroyTexture(muteBar);
     SDL_DestroyTexture(unmuteBar);
@@ -3431,18 +3543,16 @@ static int doMediaByCover(sdl2_app *sdlApp)
     int w, h;
     SDL_GetWindowSize(sdlApp->window, &w, &h);
 
-    SDL_Rect pictBarR = {30,30,140,140};
     SDL_Rect mquitR     = {w-75, h-40 ,64,30};
-    SDL_Rect slider = {w-36,26,20,h-80};
 
-    int dragging = 0;
     int pic_indx = 0;
 
-    const int x_start = 40;
+    const int x_start = 55;
     const int y_start = 20;
     const int w_start = 130;
     const int h_start = 130;
     const int wh_padding = 10;
+    const int row_step = y_start + wh_padding;
 
     SDL_Event dummy_event;
     while (SDL_PollEvent(&dummy_event)) {
@@ -3451,117 +3561,167 @@ static int doMediaByCover(sdl2_app *sdlApp)
 
     if (scan_cover_art(folder_path, &covers) == 0)
     {
-
         int running = 1;
+        int total_pages = (covers.count > 0) ? (covers.count + 14) / 15 : 1;
+
+        // Variables for distinguishing between clicks and drag-scrolling over the album area
+        int pointer_down = 0;
+        int is_scrolling = 0;
+        int drag_start_y = 0;
+        int last_step_y = 0;
+        const int DRAG_THRESHOLD = 10; // Pixels before the movement counts as a scroll
+
+        // The entire area covering the 15 albums (5 columns x 3 rows)
+        SDL_Rect gridArea = {
+            x_start,
+            y_start,
+            5 * (w_start + wh_padding) - wh_padding,
+            3 * (h_start + wh_padding) - wh_padding
+        };
 
         while (running)
         {
-
             char msg_src[40] = { "" };
 
-            while(SDL_PollEvent(&e)) {
+            while (SDL_PollEvent(&e))
+            {
 
                 SDL_Point p;
 
-                if(e.type==SDL_QUIT) {
-                    running=0;
-                    eType=e.type;
+                if (e.type == SDL_QUIT) {
+                    running = 0;
+                    eType = e.type;
                     break;
                 }
 
-                if (e.type == SDL_MOUSEMOTION && dragging) {
-
-                    SDL_Point p = (SDL_Point){e.motion.x, e.motion.y};
-
-                    if (SDL_PointInRect(&p, &slider)) {
-
-                            int mouseY = p.y;
-                            static int lastY;
-                            int newY;
-
-                            newY = mouseY/26;
-
-                            if (abs(newY - lastY) <= 26) {  // ~row step within the scroll ed area
-
-                                if (newY > lastY) {
-                                    if (pic_indx < covers.count - 3) pic_indx += 5;
-                                } else if (newY < lastY) {
-                                    if (pic_indx > 0) pic_indx -= 5;
-                                }
-
-                                lastY = newY;
-                            }
-                    }
-
-                } else if (e.type == SDL_MOUSEBUTTONDOWN) {
-                    int x, y;
+                // 1. WHEN THE USER PRESSES DOWN (Mouse or touchscreen)
+                if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_FINGERDOWN) {
                     if (e.type == SDL_FINGERDOWN) {
-                        x = e.tfinger.x* w;
-                        y = e.tfinger.y* h;
-                        p = (SDL_Point){ x, y };
+                        p.x = (int)(e.tfinger.x * w);
+                        p.y = (int)(e.tfinger.y * h);
                     } else {
-                        p = (SDL_Point){e.button.x, e.button.y};
-                    }
-
-                    if (SDL_PointInRect(&p, &pictBarR)) {
-                        running=0;
-                        continue;
+                        p.x = e.button.x;
+                        p.y = e.button.y;
                     }
 
                     if (SDL_PointInRect(&p, &mquitR)) {
-                        running=0;
+                        running = 0;
                         sdlApp->conf->klicked_media_path = NULL;
                         continue;
                     }
 
-                    if (SDL_PointInRect(&p, &slider)) {
-                        dragging = 1;
+                    // Start tracking if the press occurs over the album area
+                    if (SDL_PointInRect(&p, &gridArea)) {
+                        pointer_down = 1;
+                        is_scrolling = 0;
+                        drag_start_y = p.y;
+                        last_step_y = p.y;
+                    }
+                }
+                // WHEN THE USER DRAGS WHILE KEEPING THE BUTTON/FINGER PRESSED DOWN
+                else if ((e.type == SDL_MOUSEMOTION || e.type == SDL_FINGERMOTION) && pointer_down) {
+                    if (e.type == SDL_FINGERMOTION) {
+                        p.x = (int)(e.tfinger.x * w);
+                        p.y = (int)(e.tfinger.y * h);
+                    } else {
+                        p.x = e.motion.x;
+                        p.y = e.motion.y;
                     }
 
-                    if (p.x >= x_start && p.y >= y_start) {
-                        // Calculate which column and row the mouse is over
-                        int clicked_col = (p.x - x_start) / (w_start + wh_padding);
-                        int clicked_row = (p.y - y_start) / (h_start + wh_padding);
+                    // Check whether we have moved past the threshold for a click
+                    if (!is_scrolling && abs(p.y - drag_start_y) > DRAG_THRESHOLD) {
+                        is_scrolling = 1;
+                        last_step_y = p.y; // Reset here for a soft start
+                    }
 
-                        // Check that the click is within the  5x3 matrix (15 elements in total)
-                        if (clicked_col >= 0 && clicked_col < 5 && clicked_row >= 0 && clicked_row < 3) {
+                    if (is_scrolling) {
+                        int delta_y = p.y - last_step_y;
 
-                            // Verify that the click actually hit the image and did not land in the padding.
-                            int local_x = (p.x - x_start) % (w_start + wh_padding);
-                            int local_y = (p.y - y_start) % (h_start + wh_padding);
+                        // Swipe up -> scroll down the list (+5)
+                        if (delta_y <= -row_step) {
+                            if (pic_indx + 5 < covers.count) {
+                                pic_indx += 5;
+                            }
+                            last_step_y = p.y;
+                        }
+                        // Drag downwards -> scroll upwards in the list (-5)
+                        else if (delta_y >= row_step) {
+                            if (pic_indx >= 5) {
+                                pic_indx -= 5;
+                            } else {
+                                pic_indx = 0;
+                            }
+                            last_step_y = p.y;
+                        }
+                    }
+                }
+                else if (e.type == SDL_MOUSEBUTTONUP || e.type == SDL_FINGERUP) {
+                    if (pointer_down) {
+                        if (e.type == SDL_FINGERUP) {
+                            p.x = (int)(e.tfinger.x * w);
+                            p.y = (int)(e.tfinger.y * h);
+                        } else {
+                            p.x = e.button.x;
+                            p.y = e.button.y;
+                        }
 
-                            if (local_x <= w_start && local_y <= h_start) {
-                                // Calculate the linear index (j) in the loop
-                                int j = (clicked_row * 5) + clicked_col;
+                        // If we have NOT scrolled -> interpret this as the selection of an album!
+                        if (!is_scrolling && p.x >= x_start && p.y >= y_start) {
+                            int clicked_col = (p.x - x_start) / (w_start + wh_padding);
+                            int clicked_row = (p.y - y_start) / (h_start + wh_padding);
 
-                                // Convert to the actual index in the 'covers' array
-                                int clicked_index = pic_indx + j;
+                            if (clicked_col >= 0 && clicked_col < 5 && clicked_row >= 0 && clicked_row < 3) {
+                                int local_x = (p.x - x_start) % (w_start + wh_padding);
+                                int local_y = (p.y - y_start) % (h_start + wh_padding);
 
-                                if (clicked_index < (int)covers.count && covers.cover[clicked_index] != NULL) {
-                                    // clicked_index is the index of the image in covers.cover[]
-                                    strncpy(klicked_folder_path, covers.paths[clicked_index], sizeof(klicked_folder_path));
-                                    char *p = strrchr(klicked_folder_path, '/');
-                                    if (p != NULL)  {
-                                        *p = '\0';
-                                        sdlApp->conf->klicked_media_path = klicked_folder_path;
-                                        if (doMedia(sdlApp) == SDL_QUIT) {
-                                            eType = SDL_QUIT;
-                                            running = 0;
-                                            break;
+                                if (local_x <= w_start && local_y <= h_start) {
+                                    int j = (clicked_row * 5) + clicked_col;
+                                    int clicked_index = pic_indx + j;
+
+                                    if (clicked_index < (int)covers.count && covers.cover[clicked_index] != NULL) {
+                                        strncpy(klicked_folder_path, covers.paths[clicked_index], sizeof(klicked_folder_path));
+                                        klicked_folder_path[sizeof(klicked_folder_path) - 1] = '\0';
+
+                                        char *slash = strrchr(klicked_folder_path, '/');
+                                        if (slash != NULL) {
+                                            *slash = '\0';
+                                            sdlApp->conf->klicked_media_path = klicked_folder_path;
+
+                                            // Restore status before we jump into playback
+                                            pointer_down = 0;
+                                            is_scrolling = 0;
+
+                                            if (doMedia(sdlApp) == SDL_QUIT) {
+                                                eType = SDL_QUIT;
+                                                running = 0;
+                                                break;
+                                            }
+                                            SDL_PumpEvents();
+                                            SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+
                                         }
                                     }
                                 }
                             }
                         }
+
+                        pointer_down = 0;
+                        is_scrolling = 0;
                     }
-
-                } else if (e.type == SDL_MOUSEWHEEL) {    // Handle mouse scroll input
-                    if (e.wheel.y > 0 && pic_indx > 0) pic_indx -= 5;
-                    else if (e.wheel.y < 0 && pic_indx < covers.count - 3) pic_indx += 5;
                 }
-
-                if (e.type == SDL_MOUSEBUTTONUP)
-                    dragging = 0;
+                else if (e.type == SDL_MOUSEWHEEL) {
+                    if (e.wheel.y > 0) {
+                        if (pic_indx >= 5) {
+                            pic_indx -= 5;
+                        } else {
+                            pic_indx = 0;
+                        }
+                    } else if (e.wheel.y < 0) {
+                        if (pic_indx + 5 < covers.count) {
+                            pic_indx += 5;
+                        }
+                    }
+                }
             }
 
             if (sdlApp->conf->style == 0)
@@ -3595,15 +3755,13 @@ static int doMediaByCover(sdl2_app *sdlApp)
                 SDL_RenderCopyEx(sdlApp->renderer, covers.cover[i], NULL, &pictBarR, 0, NULL, SDL_FLIP_NONE);
             }
 
-            // Slider background
-            SDL_SetRenderDrawColor(sdlApp->renderer, dragging == 0?80:130, dragging == 0?80:130, dragging == 0?80:130, 255);
-            SDL_RenderFillRect(sdlApp->renderer, &slider);
-
             SDL_SetTextureBlendMode(mquit, SDL_BLENDMODE_BLEND);
             SDL_SetTextureAlphaMod(mquit, 128);
             SDL_RenderCopyEx(sdlApp->renderer, mquit, NULL, &mquitR, 0, NULL, SDL_FLIP_NONE);
 
-            snprintf(msg_src, sizeof(msg_src), "Found %ld albums", covers.count);
+            int current_page = (pic_indx / 15) + 1;
+
+            snprintf(msg_src, sizeof(msg_src), "Found %ld albums. Page %d of %d", covers.count, current_page, total_pages);
 
             SDL_Color c = (SDL_Color){255,255,255,255};
 
@@ -3614,7 +3772,7 @@ static int doMediaByCover(sdl2_app *sdlApp)
             Uint64 now = SDL_GetTicks64();
             if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
                 sd_notify(0, "WATCHDOG=1");
-                sdlApp->conf->last_watchdog_tick = now; // Nollställ timern till nuvarande tidpunkt
+                sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
             }
 
             SDL_Delay(100);
@@ -7923,6 +8081,7 @@ static void closeSDL2(sdl2_app *sdlApp)
     snd_mixer_detach(sdlApp->conf->mixer, sdlApp->conf->snd_card);
     snd_mixer_free(sdlApp->conf->mixer);
     snd_mixer_close(sdlApp->conf->mixer);
+    snd_mixer_close(sdlApp->conf->aeq.handle);
     snd_config_update_free_global();
 
     TTF_Quit();
@@ -8126,6 +8285,50 @@ static int checkSubtask(sdl2_app *sdlApp, configuration *configParams)
     return 1;
 }
 
+// Enable the audio equalizer
+static int eq_init(configuration *conf)
+{
+    conf->aeq.handle = NULL;
+    conf->aeq.band_count = 0;
+
+    if (snd_mixer_open(&conf->aeq.handle, 0) < 0) return -1;
+
+    // Opens the "equal" control interface alongside existing audio
+    if (snd_mixer_attach(conf->aeq.handle, "equal") < 0) {
+        snd_mixer_close(conf->aeq.handle);
+        conf->aeq.handle = NULL;
+        return -1;
+    }
+
+    if (snd_mixer_selem_register(conf->aeq.handle, NULL, NULL) < 0 ||
+        snd_mixer_load(conf->aeq.handle) < 0) {
+        snd_mixer_close(conf->aeq.handle);
+        conf->aeq.handle = NULL;
+        return -1;
+    }
+
+    snd_mixer_elem_t *elem = snd_mixer_first_elem(conf->aeq.handle);
+    while (elem != NULL && conf->aeq.band_count < 10) {
+        if (snd_mixer_selem_has_playback_volume(elem)) {
+            snd_mixer_selem_set_playback_volume_range(elem, 0, 100);
+            conf->aeq.bands[conf->aeq.band_count++] = elem;
+        }
+        elem = snd_mixer_elem_next(elem);
+    }
+
+    return (conf->aeq.band_count > 0) ? 0 : -1;
+}
+
+void eq_set_band(AlsaEqual *eq, int band_index, long value)
+{
+    if (!eq->handle || band_index < 0 || band_index >= eq->band_count) return;
+
+    if (value < 0) value = 0;
+    if (value > 100) value = 100;
+
+    snd_mixer_selem_set_playback_volume_all(eq->bands[band_index], value);
+}
+
 static void init_av(configuration *configParams)
 {
     const char *adev = configParams->snd_card;  // e.g., "hw:2,0" for SDL2
@@ -8264,6 +8467,11 @@ static void init_av(configuration *configParams)
                         }
 
                         static audUserd udata;
+
+                        if (!strcmp(card, "hw:0") || !strcmp(card, "hw:1"))  {
+                            udata.use_sw_vol = 1;
+                            SDL_Log("Using soft volume control for audio device %s", card);
+                        }
                         configParams->udata = &udata;
                         SDL_zero(configParams->wanted);
 
@@ -8274,21 +8482,57 @@ static void init_av(configuration *configParams)
                         configParams->wanted.callback =   audio_callback;
                         configParams->wanted.userdata =   &udata;
 
-                        if (configParams->snd_useMixer) {
-                            if ((configParams->deviceId = SDL_OpenAudioDevice(configParams->snd_card_name, 0,
-                                &configParams->wanted,  &configParams->obtained, SDL_AUDIO_ALLOW_ANY_CHANGE)) == 0)
-                            {
-                                if ((configParams->deviceId = SDL_OpenAudioDevice(NULL, 0, &configParams->wanted, &configParams->obtained, 0)) == 0) { // Open default
+                        if (configParams->snd_useMixer)
+                        {
+                            char eq_dev[32];
+                            snprintf(eq_dev, sizeof(eq_dev), "equal:%d", cardn);
+                            setenv("AUDIODEV", eq_dev, 1);
+                      
+                            if ((configParams->deviceId = SDL_OpenAudioDevice(NULL, 0,
+                                &configParams->wanted,  &configParams->obtained, SDL_AUDIO_ALLOW_ANY_CHANGE)) == 0) {
                                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                                    "Failed to SDL_OpenAudioDevice %s: %s", configParams->snd_card_name, SDL_GetError());
-                                }
+                                        "Failed to SDL_OpenAudioDevice %s: %s", configParams->snd_card_name, SDL_GetError());
+                                    configParams->snd_useMixer = 0;
                             }
                         }
 
-                        configParams->apropps.audio_device = configParams->deviceId;
+                        if (configParams->snd_useMixer)
+                        {
+                            configParams->apropps.audio_device = configParams->deviceId;
 
-                        // Init shared data structures
-                        player_init(&configParams->apropps);
+                            // Init shared data structures
+                            player_init(&configParams->apropps);
+
+                            if (eq_init(configParams) < 0) {
+                                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not start the ALSA equalizer; continuing without EQ");
+                                    configParams->aeq.is_present = 0;
+                            } else {
+                                SDL_Log("ALSA Equalizer ready with %d bands!", configParams->aeq.band_count);
+                                configParams->aeq.is_present = 1;
+
+                                for (int i=0; i < configParams->aeq.band_count; i++) {
+                                    eq_set_band(&configParams->aeq, i, 50);
+                                    configParams->aeq.levels[i] = 50;
+                                }
+                            }
+
+                            if (udata.use_sw_vol)
+                            {
+                                long min = 0, max = 0, raw = 0;
+                                int percent;
+
+                                snd_mixer_handle_events(configParams->mixer);
+
+                                if (snd_mixer_selem_has_playback_volume(configParams->elem) &&
+                                    snd_mixer_selem_has_playback_channel(configParams->elem, SND_MIXER_SCHN_FRONT_LEFT)) {
+                                    snd_mixer_selem_get_playback_volume_range(configParams->elem, &min, &max);
+                                    if (snd_mixer_selem_get_playback_volume(configParams->elem, SND_MIXER_SCHN_FRONT_LEFT, &raw) == 0 && max > min) {
+                                        percent = (int)(((double)(raw - min) / (double)(max - min)) * 100.0 + 0.5);
+                                        udata.volume = (float)percent / 100;
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     free(card_short);
@@ -8394,6 +8638,12 @@ static int doSubtask(sdl2_app *sdlApp, configuration *configParams)
             snd_mixer_close(configParams->mixer);
             configParams->mixer = NULL;
         }
+
+        // Close the equalizer
+        if (configParams->aeq.handle != NULL) {
+            snd_mixer_close(configParams->aeq.handle);
+            configParams->aeq.handle = NULL;
+        }
     }
 
     sd_notify(0, "WATCHDOG_USEC=0");
@@ -8404,6 +8654,7 @@ static int doSubtask(sdl2_app *sdlApp, configuration *configParams)
         // Child
         setpgid(0, 0);
         unsetenv("NOTIFY_SOCKET");
+        unsetenv("AUDIODEV");
         prctl(PR_SET_PDEATHSIG, SIGINT);
         execv ("/bin/bash", args);
         _exit(1);
@@ -8911,7 +9162,7 @@ int main(int argc, char *argv[])
         SDL_Log("Taking down remote config process");
     }
 
-    SDL_Log("User terminated");
+    SDL_Log("Exit completed");
 
     closeSDL2(&sdlApp);
 

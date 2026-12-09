@@ -1,0 +1,33 @@
+ctl.equal {
+    type equal;
+}
+
+pcm.plugequal {
+    @args [ CARD ]
+    @args.CARD {
+        type integer
+        default 0
+    }
+    type equal;
+    slave.pcm {
+        type plug
+        slave.pcm {
+            type hw
+            card $CARD
+            device 0
+        }
+    }
+}
+
+pcm.equal {
+    @args [ CARD ]
+    @args.CARD {
+        type integer
+        default 0
+    }
+    type plug;
+    slave.pcm {
+        @func concat
+        strings [ "plugequal:" $CARD ]
+    }
+}

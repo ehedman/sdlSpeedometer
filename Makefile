@@ -20,7 +20,7 @@ ifeq ($(shell test -e $(GETC) && echo -n yes),yes)
 CFLAGS+=-DREV=\"$(shell git log --pretty=format:'%h' -n 1 2>/dev/null)\"
 endif
 
-LDFLAGS+=-lX11 -lSDL2 -lSDL2_image -lSDL2_ttf -lSDL2_net -lsqlite3 -lcurl -lSDL2_gfx -lGLESv2 -lsystemd -lm
+LDFLAGS+=-lX11 -lSDL2 -lSDL2_image -lSDL2_ttf -lSDL2_net -lsqlite3 -lcurl -lSDL2_gfx -lGLESv2 -lsystemd -ldvdread -lm
 LDFLAGS+=-lasound -lavformat -lavcodec -lavutil -lswresample -lswscale
 
 RED=\033[1;31m
@@ -80,6 +80,13 @@ install_system:
 		sed s/NOTYET/$$LOGNAME/ labwc/config > /tmp/config.tmp; \
 		install -m 0644 -g $(GRP) -o $$LOGNAME /tmp/config.tmp -D $(HOME)/.config/wayvnc/config; \
 		/usr/bin/echo -e "$(GREEN)$(HOME)/.config/wayvnc/config installed successfully$(RESET)"; \
+	fi
+
+	@if [ -e $(HOME)/.asoundrc ]; then \
+		/usr/bin/echo -e "$(RED)$(HOME)/.asoundrc exists, not overwriting. ALSA equalizer may not work$(RESET)"; \
+	else \
+		install -m 0644 -g $(GRP) -o $$LOGNAME asoundrc -D $(HOME)/.asoundrc; \
+		/usr/bin/echo -e "$(GREEN)$(HOME)/.asoundrc installed successfully. Needed for the ALSA equalizer$(RESET)"; \
 	fi
 
 	-systemctl --user mask pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service

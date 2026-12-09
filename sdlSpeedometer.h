@@ -105,7 +105,19 @@ typedef struct {
 
 typedef struct {
     int mute;
+    float volume;
+    int use_sw_vol;
 } audUserd;
+
+typedef struct {
+    snd_mixer_t *handle;
+    snd_mixer_elem_t *bands[33];
+    int levels[33];
+    char **e_names;
+    int band_count;
+    int is_present;
+    int is_init;
+} AlsaEqual;
 
 typedef struct {
     int runSer;
@@ -146,6 +158,7 @@ typedef struct {
     int snd_showMixer;
     char snd_card[60];
     char snd_card_name[256];
+    AlsaEqual aeq;
     SDL_AudioDeviceID deviceId;
     SDL_AudioSpec wanted;
     SDL_AudioSpec obtained;
@@ -365,9 +378,10 @@ extern void drawRadio(SDL_Renderer *r, RadioButton *b, int selected);
 extern void doVaClean(sdl2_app *sdlApp);
 extern void set_alsa_volume(sdl2_app *sdlApp, float percent);
 extern float get_current_volume(sdl2_app *sdlApp);
+extern void eq_set_band(AlsaEqual *eq, int band_index, long value);
+extern int doEqalizer(sdl2_app *sdlApp, const SDL_Rect *aeqR, const SDL_Event event, TTF_Font* font);
 extern void do_file(char *how, rFileOpts *df_opts);
 extern void load_files(rFileOpts *df_opts);
-extern float to_radians(float degrees);
 extern float to_degrees(float radians);
 extern float normalize_degrees(float deg);
 extern Vector2D nav_to_vector(float course_deg, float speed);
