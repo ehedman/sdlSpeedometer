@@ -352,7 +352,6 @@ static int get_plist_vob(const char *q_path)
         printf("%s; Length: Unknown (Could not open DVD folder)\n", q_path);
     }
 #endif
-
     if (has_valid_video && has_valid_audio) {
         return 0;
     }
@@ -692,11 +691,15 @@ void release_mounted(Playlist *plist)
     char m_path[PATH_MAX+100];
 
     if (plist->mounted_path[0] == '/')
-    {  //printf("UMOUNT  %s\n", plist->mounted_path);
+    {
         char curDir[PATH_MAX];
+        int max_wait = 10;
         getcwd(curDir, sizeof(curDir));
         chdir("/tmp");      // Avoid a busy dir
-        SDL_Delay(2000);    // Still busy by decoder trhread?
+
+        while (SDL_AtomicGet(&plist->active) && --max_wait) {    // Still busy by decoder trhread?
+            SDL_Delay(200);
+        }
 
         snprintf(m_path, sizeof(m_path), "sudo umount   \'%s\' && sudo udevadm settle --timeout=2", plist->mounted_path);
         system(m_path);
@@ -776,17 +779,17 @@ int scandirs(Playlist *plist)
                   continue;
             }
 
-            if (   strcasecmp(p, "flac")    != 0
-                && strcasecmp(p, "mp3")     != 0
+            if (   strcasecmp(p, "iso")     != 0
+                && strcasecmp(p, "VOB")     != 0
                 && strcasecmp(p, "wav")     != 0
                 && strcasecmp(p, "avi")     != 0
                 && strcasecmp(p, "mp4")     != 0
-                && strcasecmp(p, "m4a")     != 0
+                && strcasecmp(p, "m4a")     != 0  
                 && strcasecmp(p, "mpg")     != 0
                 && strcasecmp(p, "mkv")     != 0
                 && strcasecmp(p, "wma")     != 0
-                && strcasecmp(p, "iso")     != 0
-                && strcmp(p, "VOB")         != 0)
+                && strcasecmp(p, "flac")    != 0
+                && strcmp(p,     "mp3")     != 0)
                 {
                     continue;   // Ignore other file types completely
                 }
@@ -812,7 +815,7 @@ int scandirs(Playlist *plist)
             }
 
             // Overmount this folder so it can be parsed normally with get_plist_vob() above.
-            // This action will eventually hide any other files in this folder, so .iso files are best kept in its own folders
+            // This action will eventually hide any other files in this folder, so .iso files are best kept in its own (sub)folders
             snprintf(sbuf, sizeof(sbuf), "sudo mount  -o loop,ro \'%s\' \'%s\'.dvd && sudo udevadm settle --timeout=2", q_path, plist->path);
             if (system(sbuf)) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(mount): %s failed", q_path);
@@ -2047,12 +2050,12 @@ int control_thread(void *arg)
                         playlist->paused = 0;
                         SDL_PauseAudioDevice(audio_device, 0);
                     }
-                    else if (!playlist->active)
+                    else if (!SDL_AtomicGet(&playlist->active))
                     {
                         if (start_track(playlist, playlist->index,
                                         &job, &decoder) == 0)
                         {
-                            playlist->active = 1;
+                            SDL_AtomicSet(&playlist->active, 1);
                         }
                     }
                     break;
@@ -2065,19 +2068,19 @@ int control_thread(void *arg)
                         playlist->paused = 0;
                         SDL_PauseAudioDevice(audio_device, 0);
                     }
-                    else if (!playlist->active)
+                    else if (!SDL_AtomicGet(&playlist->active))
                     {
                         if (start_track(playlist, playlist->index,
                                         &job, &decoder) == 0)
                         {
-                            playlist->active = 1;
+                            SDL_AtomicSet(&playlist->active, 1);
                         }
                     }
                     break;
 
                     case CMD_JUMP:
 
-                    if (playlist->active && job != NULL)
+                    if (SDL_AtomicGet(&playlist->active) && job != NULL)
                     {
                         // Ignore new hops if the decoder is still processing the previous one
                         if (SDL_AtomicGet(&job->seek_requested) == 0)
@@ -2101,7 +2104,7 @@ int control_thread(void *arg)
 
                 case CMD_PAUSE:
 
-                    if (playlist->active && !playlist->paused)
+                    if (SDL_AtomicGet(&playlist->active) && !playlist->paused)
                     {
                         playlist->paused = 1;
                         SDL_PauseAudioDevice(audio_device, 1);
@@ -2114,7 +2117,7 @@ int control_thread(void *arg)
                         SDL_Delay(200);
                         stop_decoder(&job, &decoder);
                     }
-                    playlist->active = 0;
+                    SDL_AtomicSet(&playlist->active, 0);
                     playlist->paused = 0;
                     break;
 
@@ -2126,7 +2129,7 @@ int control_thread(void *arg)
                     if (start_track(playlist, playlist->index,
                                     &job, &decoder) == 0)
                     {
-                        playlist->active = 1;
+                        SDL_AtomicSet(&playlist->active, 1);
                         playlist->paused = 0;
                     }
                     break;
@@ -2140,7 +2143,7 @@ int control_thread(void *arg)
                     if (start_track(playlist, playlist->index,
                                     &job, &decoder) == 0)
                     {
-                        playlist->active = 1;
+                        SDL_AtomicSet(&playlist->active, 1);
                         playlist->paused = 0;
                     }
                     break;
@@ -2152,7 +2155,7 @@ int control_thread(void *arg)
                         stop_decoder(&job, &decoder);
                     }
 
-                    playlist->active = 0;
+                    SDL_AtomicSet(&playlist->active, 0);
                     playlist->paused = 0;
 
                     SDL_PauseAudioDevice(audio_device, 1);
@@ -2167,7 +2170,7 @@ int control_thread(void *arg)
 
         /* Automatic next track */
 
-        if (playlist->active && !playlist->paused && ring_finished())
+        if (SDL_AtomicGet(&playlist->active) && !playlist->paused && ring_finished())
         {
             stop_decoder(&job, &decoder);
 
@@ -2177,16 +2180,16 @@ int control_thread(void *arg)
 
                 if (start_track(playlist, playlist->index, &job, &decoder) == 0)
                 {
-                    playlist->active = 1;
+                    SDL_AtomicSet(&playlist->active, 1);
                 }
                 else
                 {
-                    playlist->active = 0;
+                    SDL_AtomicSet(&playlist->active, 0);
                 }
             }
             else
             {
-                playlist->active = 0;
+                SDL_AtomicSet(&playlist->active, 0);
             }
         }
         SDL_Delay(50);

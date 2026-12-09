@@ -97,7 +97,7 @@ int threadTcp_server(void *conf)
 
     SDLNet_TCP_AddSocket(socket_set, server_sock);
 
-    SDL_Log("TCP Server: Running on port %d", cnmea->conf->runTcp);
+    SDL_Log("TCP relay Server: Running on port %d", cnmea->conf->runTcp);
 
     while (cnmea->conf->runTcp) {
         client_sock = SDLNet_TCP_Accept(server_sock);

@@ -3173,9 +3173,10 @@ static int doMedia(sdl2_app *sdlApp)
                 SDL_SetRenderDrawColor(sdlApp->renderer, 45, 45, 45, 255);
                 SDL_RenderFillRect(sdlApp->renderer, &file_click_areas[i]);
                 SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 255);
-     
+
                 //  Highlight the current row just clicked and/or advance scrl_offset if auto-play ++
-                if (sdlApp->conf->playlist.active && sdlApp->conf->playlist.index - scrl_offset >=0 && sdlApp->conf->playlist.index - scrl_offset < MVISIBLE_FILES)
+                if (SDL_AtomicGet(&sdlApp->conf->playlist.active) && sdlApp->conf->playlist.index - scrl_offset >=0
+                    && sdlApp->conf->playlist.index - scrl_offset < MVISIBLE_FILES)
                 {
                     SDL_SetRenderDrawBlendMode(sdlApp->renderer, SDL_BLENDMODE_BLEND);
                     SDL_SetRenderDrawColor(sdlApp->renderer, 255 , 255, 255, 22);
@@ -3252,7 +3253,7 @@ static int doMedia(sdl2_app *sdlApp)
         if (!fullScr)
         {
             // Draw now playing fields whit meta data
-            if (sdlApp->conf->playlist.active && !aeq_enabled)
+            if (SDL_AtomicGet(&sdlApp->conf->playlist.active) && !aeq_enabled)
             {
                 // Fetch meta data and show them
                 show_audio_metadata(&sdlApp->conf->playlist);
@@ -3356,7 +3357,7 @@ static int doMedia(sdl2_app *sdlApp)
         }
 
         // Show the progress bar
-        if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && sdlApp->conf->playlist.active && !aeq_enabled)
+        if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && SDL_AtomicGet(&sdlApp->conf->playlist.active) && !aeq_enabled)
         {
         
             current_position = player_get_cur_pos_sec();
@@ -3421,7 +3422,7 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
-        if (fullScr && !sdlApp->conf->playlist.active) {
+        if (fullScr && !SDL_AtomicGet(&sdlApp->conf->playlist.active)) {
             fullScr = 0;
         }
 
@@ -9161,7 +9162,7 @@ int main(int argc, char *argv[])
         SDL_Log("Taking down remote config process");
     }
 
-    SDL_Log("User terminated");
+    SDL_Log("Exit completed");
 
     closeSDL2(&sdlApp);
 

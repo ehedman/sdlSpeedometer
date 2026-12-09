@@ -101,7 +101,7 @@ typedef struct
 {
     size_t count;
     int index;
-    int active;
+    SDL_atomic_t active;
     int paused;
     int track_no[80];
     int s_duration;
