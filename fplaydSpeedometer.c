@@ -1,7 +1,7 @@
 /*
  * fplaySpeedometer.c
  *
- *  Copyright (C) 2018-2026 by Erland Hedman <erland@hedmanshome.se>
+ *  Copyright (C) 2018-2027 by Erland Hedman <erland@hedmanshome.se>
  *
  * Common helper functions for the Media Player
  */
@@ -24,6 +24,9 @@
 #include <libswscale/swscale.h>
 #include <dvdread/dvd_reader.h>
 #include <dvdread/ifo_read.h>
+#include <libavutil/opt.h>
+#include <libavutil/channel_layout.h>
+#include "dplayer.h"
 #include "sdlSpeedometer.h"
 #include "fplaydSpeedometer.h"
 
@@ -563,6 +566,11 @@ int player_get_cur_pos_sec(void)
     return (int)audio.cur_pos_sec;
 }
 
+void player_update_cur_pos_sec(int sec)
+{
+    audio.cur_pos_sec = sec;
+}
+
 void player_set_cur_pos_sec(const double s)
 {
     seek_target_seconds = s;
@@ -570,8 +578,15 @@ void player_set_cur_pos_sec(const double s)
 
 int media_is_video(void)
 {
-    return audio.is_video;
+    return audio.is_video + audio.is_iso;
 }
+
+#ifdef DVDNAV
+int media_is_iso(void)
+{
+    return audio.is_iso;
+}
+#endif
 
 /* -------------------------------------------------- */
 /* Command FIFO                                       */
@@ -744,36 +759,6 @@ double get_audio_clock(void)
     return clock;
 }
 
-// Unmount this when leaving a loop mounted folder
-void release_mounted(Playlist *plist)
-{
-    char m_path[PATH_MAX+100];
-
-    if (plist->mounted_path[0] == '/')
-    {
-        char curDir[PATH_MAX];
-        int max_wait = 10;
-        getcwd(curDir, sizeof(curDir));
-        chdir("/tmp");      // Avoid a busy dir
-
-        while (SDL_AtomicGet(&plist->active) && --max_wait) {    // Still busy by decoder trhread?
-            SDL_Delay(200);
-        }
-
-        snprintf(m_path, sizeof(m_path), "sudo umount   \'%s\' && sudo udevadm settle --timeout=2", plist->mounted_path);
-        system(m_path);
-
-        snprintf(m_path, sizeof(m_path), "sudo umount  \'%s\'.dvd && sudo udevadm settle --timeout=2", plist->mounted_path);
-        system(m_path);
-
-        chdir(curDir);
-        snprintf(m_path, sizeof(m_path), "%s.dvd", plist->mounted_path);
-        rmdir(m_path);
-
-        plist->mounted_path[0] = '\0';
-    }
-}
-
 /* --------------------------------------------------------- */
 /* Build a list with folders, track titles and track numbers */
 /* --------------------------------------------------------- */
@@ -783,9 +768,6 @@ int scandirs(Playlist *plist)
     int folder_count = 0;
     char q_path[PATH_MAX];
 
-    // Be strict with this so that we don't clobber the fs with varios loop mounts
-    static int loop_mounts_enabled = 1;
-
     TrackItem tmeta;
 
     tmeta.seq_track_no = 1;
@@ -793,14 +775,6 @@ int scandirs(Playlist *plist)
     struct stat stats;
 
     DIR *dir;
-
-    // Sorry, must be full sudo to mount anything
-    if (system("sudo -n true &>/dev/null")) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(scandirs): Cannot play DVD images without passwordless sudo permissions");
-        loop_mounts_enabled = 0;
-    }
-
-    release_mounted(plist);
 
     dir = opendir(plist->path);
 
@@ -859,62 +833,8 @@ int scandirs(Playlist *plist)
                 continue;
         }
 
-        if (p != NULL && !strcasecmp(p, "iso") && loop_mounts_enabled) {
+        if (p != NULL && !strcasecmp(p, "iso")) {
 
-            char sbuf[PATH_MAX];
-
-            snprintf(sbuf, sizeof(sbuf), "%s.dvd", plist->path);
-            (void)mkdir(sbuf, 0755);
-
-            // Check here as mkdir may return a false error on SMB mounted file systems
-            if (!stat(sbuf, &stats) == 0 && S_ISDIR(stats.st_mode)) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(mkdir %s): %s", sbuf, SDL_GetError());
-                loop_mounts_enabled = 0;
-                continue;
-            }
-
-            // Overmount this folder so it can be parsed normally with get_plist_vob() above.
-            // This action will eventually hide any other files in this folder, so .iso files are best kept in its own (sub)folders
-            snprintf(sbuf, sizeof(sbuf), "sudo mount  -o loop,ro \'%s\' \'%s\'.dvd && sudo udevadm settle --timeout=2", q_path, plist->path);
-            if (system(sbuf)) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(mount): %s failed", q_path);
-                loop_mounts_enabled = 0;
-                continue;
-            }
-
-            snprintf(sbuf, sizeof(sbuf), "sudo mount -B \'%s\'.dvd/VIDEO_TS \'%s\' && sudo udevadm settle --timeout=2", plist->path, plist->path);
-
-            if (system(sbuf)) {
-                snprintf(sbuf, sizeof(sbuf), "sudo umount \'%s\' \'%s\'.dvd && sudo udevadm settle --timeout=2", q_path, plist->path);
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(mount -B): %s failed", plist->path);
-                loop_mounts_enabled = 0;
-                continue;
-            }
-
-            sync();
-            // Re-open this folder with its new content
-            if (closedir(dir)) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(closedir %s) failed: %s", plist->path, SDL_GetError());
-                loop_mounts_enabled = 0;
-                goto cleanup;
-            }
-            dir = NULL;
-            sync();
-
-            dir = opendir(plist->path);
-
-            strncpy(plist->mounted_path, plist->path, sizeof(plist->mounted_path));
-
-            if (!dir) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(opendir %s) failed: %s", plist->path, SDL_GetError());
-                loop_mounts_enabled = 0;
-                goto cleanup;
-            }
-            continue;
-
-        } else if (p != NULL && !strcasecmp(p, "iso") && !loop_mounts_enabled) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(mount iso volumes) Not allowed!");
-            continue;
         }
 
         if (plist->search != 0) {
@@ -1199,6 +1119,40 @@ void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len) {
     free(converted_buffer);
 }
 
+#ifdef DVDNAV 
+
+PlayerState *g_oso_player = NULL;
+int g_volume = 100;
+
+void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
+    if (!ps || !ps->is_open || ps->paused) return;
+
+    SDL_LockMutex(ps->audio_mutex);
+
+    int oso_n = ps->a_avail;
+    if (oso_n > len) oso_n = len;
+
+    if (oso_n > 0) {
+        Uint8 temp_oso[oso_n];
+
+        int oso_first = AUDIO_RING_SIZE - ps->a_rindex;
+        if (oso_first > oso_n) oso_first = oso_n;
+
+        memcpy(temp_oso, ps->audio_ring + ps->a_rindex, oso_first);
+        memcpy(temp_oso + oso_first, ps->audio_ring, oso_n - oso_first);
+
+        ps->a_rindex = (ps->a_rindex + oso_n) % AUDIO_RING_SIZE;
+        ps->a_avail -= oso_n;
+        ps->last_cb_ticks = SDL_GetTicks64(); // Spara exakt tidpunkt för uttaget
+
+        SDL_MixAudioFormat(stream, temp_oso, AUDIO_S16SYS, oso_n, g_volume);
+    }
+
+    SDL_UnlockMutex(ps->audio_mutex);
+}
+
+
+#endif
 /* -------------------------------------------------- */
 /* SDL audio MAIN callback                            */
 /* -------------------------------------------------- */
@@ -1268,6 +1222,12 @@ void audio_callback(void *userdata, Uint8 *stream, int len)
         }
             SDL_UnlockMutex(rtsp_audio.mutex);
     }
+
+        // MIX IN THE OSO/DVD PLAYER AUDIO
+        if (ud && g_oso_player && !ud->mute)
+        {
+            oso_player_mix_audio(g_oso_player, stream, len);
+        }
 
     // Soft volume for HDMI devices
     if (ud && ud->use_sw_vol && !ud->mute && ud->volume < 0.99f)
@@ -1559,6 +1519,88 @@ SDL_Texture *getEmbeddedArt(SDL_Renderer *renderer)
     return albumArt;
 }
 
+#ifdef DVDNAV
+
+static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
+                              const char *fmt, va_list args)
+{
+    /* Prevents compiler warnings about unused parameters */
+    (void)priv;
+    (void)level;
+    (void)fmt;
+    (void)args;
+}
+
+int init_dvd_nav(DvdNavCtx *ctx, const char *filename, int title, int angle) {
+    memset(ctx, 0, sizeof(DvdNavCtx));
+
+    dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
+
+    if(!dvdnav_open2(&ctx->nav, NULL,  &log_cb, filename)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV-1");
+        return -1;
+    }
+
+    dvdnav_set_readahead_flag(ctx->nav, 1);
+    dvdnav_set_PGC_positioning_flag(ctx->nav, 1);
+
+    // If title <= 0 (or if we want to find the main movie): locate the title with the longest runtime
+    int num_titles = 0;
+    dvdnav_get_number_of_titles(ctx->nav, &num_titles);
+
+    int best_title = (title > 0) ? title : 1;
+
+    uint64_t longest_duration = 0;
+    for (int t = 1; t <= num_titles; t++) {
+        uint64_t t_dur = 0;
+       
+        uint64_t *t_times = NULL;
+        
+        /* int t_chapters = */ dvdnav_describe_title_chapters(ctx->nav, t, &t_times, &t_dur);
+        if (t_times) free(t_times);
+
+       // printf("Scanning Title %d: %d chapter, %d sec\n", t, t_chapters, (int)(t_dur / 90000));
+
+        if (t_dur > longest_duration) {
+            longest_duration = t_dur;
+            best_title = t;
+        }
+    }
+
+    SDL_Log("doMedia: DVD: Automatically selected title %d (longest playing time)\n", best_title);
+
+    if (dvdnav_title_play(ctx->nav, best_title) != DVDNAV_STATUS_OK) {
+        dvdnav_close(ctx->nav);
+        return -1;
+    }
+
+    dvdnav_angle_change(ctx->nav, angle);
+    ctx->current_title = best_title;
+    ctx->current_chapter = 1;
+
+    // Retrieve the duration of each chapter in 90 kHz ticks and build the array of seconds for the selected title.
+    uint64_t *times = NULL;
+    uint64_t duration = 0;
+    int count = dvdnav_describe_title_chapters(ctx->nav, best_title, &times, &duration);
+    if (count > 0 && times != NULL) {
+        ctx->total_chapters = (count < MAX_CHAPTERS) ? count : MAX_CHAPTERS;
+        uint64_t acc_ticks = 0;
+        for (int i = 0; i < ctx->total_chapters; i++) {
+            ctx->chapter_times[i] = (int)(acc_ticks / 90000);
+            acc_ticks += times[i];
+        }
+        ctx->total_duration_sec = (int)(duration / 90000);
+        free(times);
+    } else {
+        dvdnav_get_number_of_parts(ctx->nav, best_title, &ctx->total_chapters);
+    }
+
+    return 0;
+}
+
+#endif
+
+
 /* -------------------------------------------------- */
 /* Decoder thread                                     */
 /* -------------------------------------------------- */
@@ -1575,14 +1617,40 @@ static int decoder_thread(void *arg)
 
     SwrContext *swr = NULL;
 
-    job->is_vob = 0;
     job->num_ticks = 0;
+
+    job->is_vob = 0;
 
     int audio_stream = -1;
     int video_stream = -1;
 
     AVCodecContext *vcodec = NULL;
     AVFrame *vframe = NULL;
+
+#ifdef DVDNAV
+
+    job->ps.run = 0;
+    audio.is_iso = job->is_iso = 0;
+    memset(&job->ps, 0, sizeof(PlayerState));
+
+    if (strcasecmp(job->filename + strlen(job->filename) - 4, ".iso") == 0)
+    {           
+        char buf[PATH_MAX];
+        snprintf(buf, sizeof(buf), "%s%s", job->filepath, job->filename);
+        if (init_dvd_nav(&job->ps.dvd_ctx, buf, 0, 1) < 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvdnav): Could bot open %s", buf); 
+            goto cleanup;
+        } else { 
+            SDL_LockMutex(g_job_mutex);
+            g_current_job = job;
+            SDL_UnlockMutex(g_job_mutex);       
+            audio.is_iso = job->is_iso = 1;
+            dvd_decode_thread(job);
+            job->ps.run = audio.is_iso = job->is_iso = 0;        
+            goto cleanup;
+        }
+    }
+#endif
 
     if (avformat_open_input(&fmt, job->filename, NULL, NULL) < 0)
          goto cleanup;
@@ -1953,7 +2021,9 @@ cleanup:
         avformat_close_input(&fmt);
 
     audio.is_video = 0;
-
+#ifdef DVDNAV
+    audio.is_iso = 0;
+#endif
     g_fmt_ctx = NULL;
 
     return 0;
@@ -2002,6 +2072,7 @@ static void stop_decoder(DecoderJob **job, SDL_Thread **thread)
     }
 
     // Disconnect g_current_job so the main thread stops drawing immediately
+
     SDL_LockMutex(g_job_mutex);
     g_current_job = NULL;
     SDL_UnlockMutex(g_job_mutex);
@@ -2089,6 +2160,83 @@ static int command_pop(PlayerCommand *cmd)
     return 1;
 }
 
+#ifdef DVDNAV
+static int dvd_control(const int cmd, DecoderJob *job)
+{
+    if (job == NULL || !job->is_iso) return 0;
+
+    int handled = 0;
+
+    switch (cmd)
+    {
+        case CMD_PLAY:
+            SDL_LockMutex(g_current_job->ps.audio_mutex);
+            g_current_job->ps.run = job->ps.run = 1;
+            g_current_job->ps.paused = 0;
+            g_current_job->ps.last_cb_ticks = 0; // Börja om från 0 vid nästa ljudpaket
+            g_current_job->ps.paused = 0;     
+            handled = 1;
+            SDL_UnlockMutex(g_current_job->ps.audio_mutex);
+            break;
+
+        case CMD_PAUSE:
+            SDL_LockMutex(g_current_job->ps.audio_mutex);
+            if (job->ps.run && !g_current_job->ps.paused) {           
+                g_current_job->ps.paused = 1;
+                g_current_job->ps.last_cb_ticks = 0; // Stoppa klockinterpoleringen
+                handled = 1;
+            }
+            SDL_UnlockMutex(g_current_job->ps.audio_mutex);
+            break;
+
+        case CMD_NEXT:
+            if (job->ps.run && !g_current_job->ps.paused) {  
+                g_current_job->ps.seek_delta = 1;
+                g_current_job->ps.seek_req = 1;
+                handled = 1;
+            }
+            break;
+
+        case CMD_PREVIOUS:
+            if (job->ps.run && !g_current_job->ps.paused) {
+                g_current_job->ps.seek_delta = -1;
+                g_current_job->ps.seek_req = 1;
+                handled = 1;
+            }
+            break;
+
+        case CMD_JUMP:
+                if (job->ps.run) {
+                    if (job->exact_video_seek_pts < 0.0) {
+                        job->exact_video_seek_pts = 0.0;
+                    }
+                    g_current_job->ps.seek_target_sec = seek_target_seconds;
+                    g_current_job->ps.seek_time_req = 1;
+                    handled = 1;
+                }
+            break;
+
+        case CMD_STOP:
+            if (job->ps.run) {
+                SDL_LockMutex(g_current_job->ps.v_mutex);
+                g_current_job->ps.paused = 1;
+                g_current_job->ps.v_size = 0;
+                g_current_job->ps.last_cb_ticks = 0; // Stoppa klockinterpoleringen
+                g_current_job->ps.run = 0;
+                SDL_UnlockMutex(g_current_job->ps.v_mutex);
+                
+            } else g_current_job->ps.run = 2;   // Abort if waiting
+            handled = 1;
+            break;
+    }
+
+    if (!handled)
+        printf("NOT = %d\n", cmd);
+    
+    return handled;
+}
+#endif
+
 // To be instaniated by main application
 int control_thread(void *arg)
 {
@@ -2106,6 +2254,16 @@ int control_thread(void *arg)
             switch (cmd)
             {
                 case CMD_PLAY:
+                    if (job) {
+                        job->playlist = playlist;
+                    }
+
+                    if (dvd_control(cmd, job)) {
+                        SDL_AtomicSet(&playlist->active, 1);
+                        playlist->paused = 0;
+                        playlist->is_iso = 1;
+                        break;
+                    }
 
                     if (playlist->paused)
                     {
@@ -2124,6 +2282,7 @@ int control_thread(void *arg)
 
                 case CMD_PLAYSEL:
 
+                    if (dvd_control(cmd, job)) break;
 
                     if (playlist->paused)
                     {
@@ -2141,6 +2300,11 @@ int control_thread(void *arg)
                     break;
 
                     case CMD_JUMP:
+
+                    if (dvd_control(cmd, job)) {
+                        job->exact_video_seek_pts = seek_target_seconds;
+                        break;
+                    }
 
                     if (SDL_AtomicGet(&playlist->active) && job != NULL)
                     {
@@ -2160,11 +2324,12 @@ int control_thread(void *arg)
                             SDL_AtomicSet(&job->seek_requested, 1);
                         }
                     }
-
                     break;
 
 
                 case CMD_PAUSE:
+
+                    if (dvd_control(cmd, job)) break;
 
                     if (SDL_AtomicGet(&playlist->active) && !playlist->paused)
                     {
@@ -2177,6 +2342,7 @@ int control_thread(void *arg)
                 case CMD_STOP:
                     if (job) {
                         SDL_Delay(200);
+                        dvd_control(cmd, job);
                         stop_decoder(&job, &decoder);
                     }
                     SDL_AtomicSet(&playlist->active, 0);
@@ -2185,6 +2351,8 @@ int control_thread(void *arg)
 
 
                 case CMD_NEXT:
+
+                    if (dvd_control(cmd, job)) break;
 
                     playlist->index = (playlist->index + 1) % playlist->count;
 
@@ -2198,6 +2366,8 @@ int control_thread(void *arg)
 
 
                 case CMD_PREVIOUS:
+
+                    if (dvd_control(cmd, job)) break;
 
                     playlist->index = (playlist->index - 1 + playlist->count)
                             % playlist->count;

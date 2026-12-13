@@ -1,7 +1,7 @@
 /*
  * extSpeedometer.c
  *
- *  Copyright (C) 2018-2026 by Erland Hedman <erland@hedmanshome.se>
+ *  Copyright (C) 2018-2027 by Erland Hedman <erland@hedmanshome.se>
  *
  * Common helper functions for sdlSpeedometer.c
  */
@@ -68,9 +68,6 @@ void draw_text(SDL_Renderer *r, TTF_Font *font, const char *txt, int x, int y)
 // Prepare for a new playlist - doMedia()
 void doVaClean(sdl2_app *sdlApp)
 {
-    // Release any mounted DVD (.iso) image
-    release_mounted(&sdlApp->conf->playlist);
-
     // Keep this one
     int search = sdlApp->conf->playlist.search;
 

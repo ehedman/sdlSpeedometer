@@ -2727,7 +2727,11 @@ static int doMedia(sdl2_app *sdlApp)
     const SDL_Color color_red     = {255,0,0,255};
 
     char path[PATH_MAX];
-    
+  
+#ifdef DVDNAV  
+    SDL_Texture *dvd_texture = NULL;
+#endif
+
     SDL_Texture* DefAlbumArt = NULL;
     SDL_Texture* albumArt = NULL;
     snprintf(path, sizeof(path)-1, "%s/%s%s", curDir, IMAGE_PATH, DEF_ACOVER);
@@ -2868,6 +2872,10 @@ static int doMedia(sdl2_app *sdlApp)
                         albumArt = NULL;
                     }
                     freeEmbeddedArt();
+                    if (dvd_texture) {
+                        SDL_DestroyTexture(dvd_texture);
+                        dvd_texture = NULL;
+                    }
                 }
                 if (SDL_PointInRect(&p, &nextR)) {
                     command_push(CMD_NEXT);
@@ -2937,6 +2945,13 @@ static int doMedia(sdl2_app *sdlApp)
                     sdlApp->conf->udata->mute = (muted = ! muted);
                 }
                 if (SDL_PointInRect(&p, &mquitR)) {
+                    fullScr_t = fullScr = 0;
+                    command_push(CMD_STOP);
+                    if (albumArt) {
+                        SDL_DestroyTexture(albumArt);
+                        albumArt = NULL;
+                    }
+                    freeEmbeddedArt();
                     running=0;
                     break;
                 }
@@ -3041,6 +3056,7 @@ static int doMedia(sdl2_app *sdlApp)
                 running = 0;
                 continue;
             }
+
 #if 0
             // Print all saved filenames
             printf("Found in new dir %zu files:\n", playlist.count);
@@ -3092,6 +3108,84 @@ static int doMedia(sdl2_app *sdlApp)
                 SDL_RenderCopyEx(sdlApp->renderer, nfscrBar, NULL, &nfscrBarR, 0, NULL, SDL_FLIP_NONE);
             }
         }
+
+#ifdef DVDNAV
+        if (media_is_iso() && g_current_job != NULL && g_current_job->ps.v_ctx != NULL)
+        {
+            // Skapa texturen så fort avkodaren har öppnat videoströmmen (ingen 2s delay)
+            if (dvd_texture == NULL && g_current_job->ps.v_ctx != NULL &&
+                g_current_job->ps.v_ctx->width > 0 && g_current_job->ps.v_ctx->height > 0)
+            {
+                dvd_texture = SDL_CreateTexture(sdlApp->renderer, SDL_PIXELFORMAT_YV12,
+                    SDL_TEXTUREACCESS_STREAMING, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
+            }
+
+            if (dvd_texture != NULL)
+            {
+                // Plocka bara nya rutor ur kön om vi INTE är pausade!
+                if (!g_current_job->ps.paused)
+                {
+
+                    // Kontrollera om det finns en färdig bildruta i kön
+                    SDL_LockMutex(g_current_job->ps.v_mutex);
+                    int has_frame = (g_current_job->ps.v_size > 0);
+                    SDL_UnlockMutex(g_current_job->ps.v_mutex);
+
+                    if (has_frame)
+                    {
+                        VideoPicture *vp = &g_current_job->ps.v_queue[g_current_job->ps.v_rindex];
+                        int action = 1; // 1 = rita & ta bort, 0 = vänta (låt ligga kvar), -1 = kasta (ligger efter)
+
+                        // Läppsynkronisering: Jämför bildrutans PTS mot ljudklockan
+                        if (g_current_job->ps.a_ctx && g_current_job->ps.bytes_per_sec > 0)
+                        {
+                            double a_clk = get_dvd_audio_clock(g_current_job);
+
+                            if (a_clk > 0.001) {
+
+                                double diff = vp->pts - a_clk;
+                                if (diff > 0.008 && diff < 0.15) {
+                                    // Videon ligger före ljudet: låt rutan ligga kvar i kön till nästa varv
+                                    action = 0;
+                                } else if (diff < -0.10 && diff > -0.50) {
+                                    // Videon ligger >100ms efter ljudet: kasta rutan utan att rita
+                                    action = -1;
+                                }
+                            }
+                        }
+
+                        // 1. Uppdatera texturen ENDAST om action == 1
+                        if (action == 1) {
+                            SDL_UpdateYUVTexture(dvd_texture, NULL,
+                                vp->yuv_frame->data[0], vp->yuv_frame->linesize[0],
+                                vp->yuv_frame->data[1], vp->yuv_frame->linesize[1],
+                                vp->yuv_frame->data[2], vp->yuv_frame->linesize[2]);
+                        }
+
+                        // 2. Ta bort rutan ur kön ENDAST om den ritades (1) eller kastades (-1)
+                        if (action != 0) {
+                            SDL_LockMutex(g_current_job->ps.v_mutex);
+                            av_frame_unref(vp->yuv_frame);
+                            g_current_job->ps.v_rindex = (g_current_job->ps.v_rindex + 1) % VIDEO_QUEUE_SIZE;
+                            g_current_job->ps.v_size--;
+                            SDL_CondSignal(g_current_job->ps.v_cond);
+                            SDL_UnlockMutex(g_current_job->ps.v_mutex);
+                        }
+                    }
+
+                    // 3. Rita ALLTID ut den aktuella dvd_texture på skärmen i varje GUI-varv (även om has_frame == 0 eller action == 0)
+                    SDL_Rect vb = fullScr == 1 ? videoBarR : arttBoxR;
+
+                    SDL_SetRenderDrawColor(sdlApp->renderer, 0, 0, 0, 255);
+                    SDL_RenderFillRect(sdlApp->renderer, &vb);
+
+                    SDL_Rect dst = calculate_aspect_rect(vb, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
+                    SDL_RenderCopy(sdlApp->renderer, dvd_texture, NULL, &dst);
+                }
+            }
+        }
+
+#endif
 
         if (!fullScr && searchButton) {
             SDL_RenderCopyEx(sdlApp->renderer, scr, NULL, &searchBoxEnabledR, 0, NULL, SDL_FLIP_NONE);
@@ -3250,6 +3344,9 @@ static int doMedia(sdl2_app *sdlApp)
         static int player_paused;
         static int pgIndx;
 
+        int indx = 0;
+        const int incr=20;
+
         if (!fullScr)
         {
             // Draw now playing fields whit meta data
@@ -3282,7 +3379,7 @@ static int doMedia(sdl2_app *sdlApp)
                     pause_start_ms = 0;
                 }
 
-                int indx = last_item_y+irow_height+10; const int incr=20;
+                indx = last_item_y+irow_height+10;
 
                 if (get_audio_clock() > 0.2f)   // Show meta data only when playing something
                 {
@@ -3328,6 +3425,12 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (!fullScr) {
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
+        }
+
+        if (media_is_iso() && !fullScr) {
+            if (strlen(sdlApp->conf->playlist.album)) {
+                draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.album, 60, indx, 0, color_black);
+            }
         }
 
         // Show search button only on media root level
@@ -3386,7 +3489,7 @@ static int doMedia(sdl2_app *sdlApp)
             draw_textc(sdlApp->renderer, fontWar, msg_dbt, dbtR.x, dbtR.y, 0, color_red);
         }
 
-        if ( fullScr_t <= 0 && showNavbox && media_is_video()) {
+        if (fullScr_t <= 0 && showNavbox && media_is_video()) {
             int y = navBoxR.y;
             int oy = y;
             int oh = navBoxR.h;
@@ -3434,8 +3537,8 @@ static int doMedia(sdl2_app *sdlApp)
             sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
         }
 
-        if (vr.texture == NULL) 
-            SDL_Delay(60);
+        //if (vr.texture == NULL) 
+        //  SDL_Delay(4);
     }
 
     int retry =(WATCHDOG_INTERVAL_MS/1000)+1;  // Force a watchdog time-out
@@ -3479,6 +3582,9 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(albumArt);
     SDL_DestroyTexture(DefAlbumArt);
     SDL_DestroyTexture(textBox);
+#ifdef DVDNAV
+    SDL_DestroyTexture(dvd_texture);
+#endif
 
     sdlApp->conf->muted = wasMuted;
 
@@ -3594,7 +3700,7 @@ static int doMediaByCover(sdl2_app *sdlApp)
                     break;
                 }
 
-                // 1. WHEN THE USER PRESSES DOWN (Mouse or touchscreen)
+                // WHEN THE USER PRESSES DOWN (Mouse or touchscreen)
                 if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_FINGERDOWN) {
                     if (e.type == SDL_FINGERDOWN) {
                         p.x = (int)(e.tfinger.x * w);
@@ -4008,7 +4114,7 @@ static int doCompass(sdl2_app *sdlApp)
                 }
                 if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer && has_mediap) {
                         if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
-                       // if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
+                        //if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
                         doBreak = 1;
                         break;
                     }
@@ -4199,7 +4305,7 @@ static int doCompass(sdl2_app *sdlApp)
         SDL_RenderCopyEx(sdlApp->renderer, recordBar, NULL, &recordbarR, 0, NULL, SDL_FLIP_NONE);
         SDL_RenderCopyEx(sdlApp->renderer, i3dBar, NULL, &i3dbarR, 0, NULL, SDL_FLIP_NONE);
 
-        if (sdlApp->conf->snd_showMixer && has_mediap) {
+        if (sdlApp->conf->snd_showMixer  && has_mediap) {
             SDL_RenderCopyEx(sdlApp->renderer, mediaBar, NULL, &mediaBarR, 0, NULL, SDL_FLIP_NONE);
         }
 
