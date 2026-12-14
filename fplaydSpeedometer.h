@@ -1,13 +1,9 @@
 #ifndef FPLAYSPEEDOMETER_H
 #define FPLAYSPEEDOMETER_H
 
-#define DVDNAV
-
 #include <SDL2/SDL.h>
 #include <libswresample/swresample.h>
-#ifdef DVDNAV
 #include "dplayer.h"
-#endif
 
 #define AUDIO_RATE      44100
 #define AUDIO_CHANNELS  2
@@ -74,9 +70,7 @@ typedef struct
     double audio_start_sec;
     uint64_t last_callback_ticks;
     int is_video;
-#ifdef DVDNAV
     int is_iso;
-#endif
     int paused;
     int eof;
     SDL_mutex *mutex;
@@ -100,10 +94,8 @@ typedef struct
     char **titles;
     char *path;
     char *apath;
-#ifdef DVDNAV
     SDL_AudioDeviceID audio_dev;
     int is_iso;
-#endif
     char title[80];
     char artist[80];
     char album[80];
@@ -139,10 +131,8 @@ typedef struct
     int num_ticks;
     int is_vob;
     int is_iso;
-#ifdef DVDNAV
     PlayerState ps;
     Playlist *playlist;
-#endif
 
 } DecoderJob;
 
@@ -227,13 +217,12 @@ extern SDL_mutex *g_job_mutex;
 extern VideoRenderer vr;
 extern SDL_Texture *getEmbeddedArt(SDL_Renderer *renderer);
 extern void freeEmbeddedArt(void);
-#ifdef DVDNAV
+
 extern int media_is_iso(void);
 extern int dvd_decode_thread(DecoderJob *job);
 extern double get_dvd_audio_clock(DecoderJob *job);
 extern PlayerState *g_oso_player;
 extern void nav_set_angle(DvdNavCtx *ctx, int angle);
 extern int init_dvd_nav(DvdNavCtx *ctx, const char *filename, int title, int angle);
-#endif
 
 #endif /* FPLAYSPEEDOMETER_H */

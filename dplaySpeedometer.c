@@ -471,7 +471,7 @@ static int dvd_init(DecoderJob *job)
         }
     }
 
-    ps->paused = 0;
+    ps->paused = 1;
     ps->out_freq = AUDIO_RATE;
     ps->out_channels = AUDIO_CHANNELS;
     ps->bytes_per_sec = AUDIO_RATE * AUDIO_CHANNELS * 2;
@@ -663,7 +663,7 @@ int dvd_decode_thread(DecoderJob *job)
                 avcodec_flush_buffers(job->ps.a_ctx);
             }
             if (job->ps.swr_ctx) {
-                swr_init(job->ps.swr_ctx); // Nollställ resamplerns interna buffert
+                swr_init(job->ps.swr_ctx);  // Reset the resampler's internal buffer
             }
 
             flush_video_queue(&job->ps);

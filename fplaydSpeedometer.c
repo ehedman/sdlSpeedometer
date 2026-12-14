@@ -581,12 +581,10 @@ int media_is_video(void)
     return audio.is_video + audio.is_iso;
 }
 
-#ifdef DVDNAV
 int media_is_iso(void)
 {
     return audio.is_iso;
 }
-#endif
 
 /* -------------------------------------------------- */
 /* Command FIFO                                       */
@@ -1119,8 +1117,6 @@ void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len) {
     free(converted_buffer);
 }
 
-#ifdef DVDNAV 
-
 PlayerState *g_oso_player = NULL;
 int g_volume = 100;
 
@@ -1151,8 +1147,6 @@ void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
     SDL_UnlockMutex(ps->audio_mutex);
 }
 
-
-#endif
 /* -------------------------------------------------- */
 /* SDL audio MAIN callback                            */
 /* -------------------------------------------------- */
@@ -1519,8 +1513,6 @@ SDL_Texture *getEmbeddedArt(SDL_Renderer *renderer)
     return albumArt;
 }
 
-#ifdef DVDNAV
-
 static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
                               const char *fmt, va_list args)
 {
@@ -1598,9 +1590,6 @@ int init_dvd_nav(DvdNavCtx *ctx, const char *filename, int title, int angle) {
     return 0;
 }
 
-#endif
-
-
 /* -------------------------------------------------- */
 /* Decoder thread                                     */
 /* -------------------------------------------------- */
@@ -1627,8 +1616,6 @@ static int decoder_thread(void *arg)
     AVCodecContext *vcodec = NULL;
     AVFrame *vframe = NULL;
 
-#ifdef DVDNAV
-
     job->ps.run = 0;
     audio.is_iso = job->is_iso = 0;
     memset(&job->ps, 0, sizeof(PlayerState));
@@ -1650,7 +1637,6 @@ static int decoder_thread(void *arg)
             goto cleanup;
         }
     }
-#endif
 
     if (avformat_open_input(&fmt, job->filename, NULL, NULL) < 0)
          goto cleanup;
@@ -2021,9 +2007,8 @@ cleanup:
         avformat_close_input(&fmt);
 
     audio.is_video = 0;
-#ifdef DVDNAV
     audio.is_iso = 0;
-#endif
+
     g_fmt_ctx = NULL;
 
     return 0;
@@ -2160,7 +2145,6 @@ static int command_pop(PlayerCommand *cmd)
     return 1;
 }
 
-#ifdef DVDNAV
 static int dvd_control(const int cmd, DecoderJob *job)
 {
     if (job == NULL || !job->is_iso) return 0;
@@ -2223,9 +2207,11 @@ static int dvd_control(const int cmd, DecoderJob *job)
                 g_current_job->ps.v_size = 0;
                 g_current_job->ps.last_cb_ticks = 0; // Stoppa klockinterpoleringen
                 g_current_job->ps.run = 0;
+                g_current_job->ps.v_ctx = NULL;
                 SDL_UnlockMutex(g_current_job->ps.v_mutex);
                 
             } else g_current_job->ps.run = 2;   // Abort if waiting
+            audio.is_iso = 0;
             handled = 1;
             break;
     }
@@ -2235,7 +2221,6 @@ static int dvd_control(const int cmd, DecoderJob *job)
     
     return handled;
 }
-#endif
 
 // To be instaniated by main application
 int control_thread(void *arg)

@@ -2728,10 +2728,7 @@ static int doMedia(sdl2_app *sdlApp)
 
     char path[PATH_MAX];
   
-#ifdef DVDNAV  
     SDL_Texture *dvd_texture = NULL;
-#endif
-
     SDL_Texture* DefAlbumArt = NULL;
     SDL_Texture* albumArt = NULL;
     snprintf(path, sizeof(path)-1, "%s/%s%s", curDir, IMAGE_PATH, DEF_ACOVER);
@@ -2856,10 +2853,13 @@ static int doMedia(sdl2_app *sdlApp)
                 }
                 if (SDL_PointInRect(&p, &playR)) {
                     command_push(CMD_PLAY);
+                    apause = 0;
                 }
                 if (SDL_PointInRect(&p, &pauseR)) {
-                    if ((apause = ! apause))
+                    if ((apause = ! apause)) {
+                        fullScr_t = fullScr = 0;
                         command_push(CMD_PAUSE);
+                    }
                     else {
                         command_push(CMD_PLAY);
                     }
@@ -2876,6 +2876,23 @@ static int doMedia(sdl2_app *sdlApp)
                         SDL_DestroyTexture(dvd_texture);
                         dvd_texture = NULL;
                     }
+                    apause = 0;
+                }
+                if (SDL_PointInRect(&p, &mquitR)) {
+                    fullScr_t = fullScr = 0;
+                    command_push(CMD_STOP);
+                    if (albumArt) {
+                        SDL_DestroyTexture(albumArt);
+                        albumArt = NULL;
+                    }
+                    freeEmbeddedArt();
+                    if (dvd_texture) {
+                        SDL_DestroyTexture(dvd_texture);
+                        dvd_texture = NULL;
+                    }
+                    apause = 0;
+                    running=0;
+                    break;
                 }
                 if (SDL_PointInRect(&p, &nextR)) {
                     command_push(CMD_NEXT);
@@ -2895,7 +2912,8 @@ static int doMedia(sdl2_app *sdlApp)
                     break;
                 }
                 if (SDL_PointInRect(&p, &arttBoxR) && media_is_video()) {
-                    fullScr = !fullScr;
+                    if (!apause)
+                        fullScr = !fullScr;
                 }
                 if (SDL_PointInRect(&p, &videoBarR) && fullScr) {
                    fullScr_t = fullScr_tm;
@@ -2944,17 +2962,7 @@ static int doMedia(sdl2_app *sdlApp)
                 if (SDL_PointInRect(&p, &mutebarR)) {
                     sdlApp->conf->udata->mute = (muted = ! muted);
                 }
-                if (SDL_PointInRect(&p, &mquitR)) {
-                    fullScr_t = fullScr = 0;
-                    command_push(CMD_STOP);
-                    if (albumArt) {
-                        SDL_DestroyTexture(albumArt);
-                        albumArt = NULL;
-                    }
-                    freeEmbeddedArt();
-                    running=0;
-                    break;
-                }
+
                 // Clicking the scroll buttons
                 if (SDL_PointInRect(&p, &scrl_up_rect) && !fullScr) {
                     if (scrl_offset > 0) scrl_offset--;
@@ -3033,12 +3041,18 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (newDir == 1) {
             aeq_enabled = 0;
+            apause = 0;
 
             SDL_Delay(40);
 
             if (albumArt) {
                 SDL_DestroyTexture(albumArt);
                 albumArt = NULL;
+            }
+
+            if (dvd_texture) {
+                SDL_DestroyTexture(dvd_texture);
+                dvd_texture = NULL;
             }
 
             freeEmbeddedArt();
@@ -3109,24 +3123,26 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
-#ifdef DVDNAV
         if (media_is_iso() && g_current_job != NULL && g_current_job->ps.v_ctx != NULL)
         {
-            // Skapa texturen så fort avkodaren har öppnat videoströmmen (ingen 2s delay)
+
+            // Create the texture as soon as the decoder has opened the video stream
             if (dvd_texture == NULL && g_current_job->ps.v_ctx != NULL &&
                 g_current_job->ps.v_ctx->width > 0 && g_current_job->ps.v_ctx->height > 0)
             {
                 dvd_texture = SDL_CreateTexture(sdlApp->renderer, SDL_PIXELFORMAT_YV12,
                     SDL_TEXTUREACCESS_STREAMING, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
+                apause = 1; // Await CMD_PLAY
+                g_current_job->ps.first_frame_drawn = 0;
+
             }
 
             if (dvd_texture != NULL)
             {
-                // Plocka bara nya rutor ur kön om vi INTE är pausade!
+                // Only pick new squares from the queue if we are NOT paused!
                 if (!g_current_job->ps.paused)
                 {
-
-                    // Kontrollera om det finns en färdig bildruta i kön
+                    // Check if there is a finished frame in the queue
                     SDL_LockMutex(g_current_job->ps.v_mutex);
                     int has_frame = (g_current_job->ps.v_size > 0);
                     SDL_UnlockMutex(g_current_job->ps.v_mutex);
@@ -3134,9 +3150,9 @@ static int doMedia(sdl2_app *sdlApp)
                     if (has_frame)
                     {
                         VideoPicture *vp = &g_current_job->ps.v_queue[g_current_job->ps.v_rindex];
-                        int action = 1; // 1 = rita & ta bort, 0 = vänta (låt ligga kvar), -1 = kasta (ligger efter)
+                        int action = 1; // Draw and remove, 0 = wait (leave as is), -1 = discard (left behind)
 
-                        // Läppsynkronisering: Jämför bildrutans PTS mot ljudklockan
+                        // Lip-sync: Compare the frame's PTS against the audio clock
                         if (g_current_job->ps.a_ctx && g_current_job->ps.bytes_per_sec > 0)
                         {
                             double a_clk = get_dvd_audio_clock(g_current_job);
@@ -3144,25 +3160,26 @@ static int doMedia(sdl2_app *sdlApp)
                             if (a_clk > 0.001) {
 
                                 double diff = vp->pts - a_clk;
+
                                 if (diff > 0.008 && diff < 0.15) {
-                                    // Videon ligger före ljudet: låt rutan ligga kvar i kön till nästa varv
+                                    // Video comes before sound: leave the box in the queue until the next round
                                     action = 0;
                                 } else if (diff < -0.10 && diff > -0.50) {
-                                    // Videon ligger >100ms efter ljudet: kasta rutan utan att rita
+                                    // The video is >100ms behind the audio: discard the frame without rendering it
                                     action = -1;
                                 }
                             }
                         }
 
-                        // 1. Uppdatera texturen ENDAST om action == 1
                         if (action == 1) {
                             SDL_UpdateYUVTexture(dvd_texture, NULL,
                                 vp->yuv_frame->data[0], vp->yuv_frame->linesize[0],
                                 vp->yuv_frame->data[1], vp->yuv_frame->linesize[1],
                                 vp->yuv_frame->data[2], vp->yuv_frame->linesize[2]);
+                                g_current_job->ps.first_frame_drawn = 1;
                         }
 
-                        // 2. Ta bort rutan ur kön ENDAST om den ritades (1) eller kastades (-1)
+                        // Remove the box from the queue ONLY if it was drawn (1) or discarded (-1)
                         if (action != 0) {
                             SDL_LockMutex(g_current_job->ps.v_mutex);
                             av_frame_unref(vp->yuv_frame);
@@ -3173,19 +3190,18 @@ static int doMedia(sdl2_app *sdlApp)
                         }
                     }
 
-                    // 3. Rita ALLTID ut den aktuella dvd_texture på skärmen i varje GUI-varv (även om has_frame == 0 eller action == 0)
                     SDL_Rect vb = fullScr == 1 ? videoBarR : arttBoxR;
 
                     SDL_SetRenderDrawColor(sdlApp->renderer, 0, 0, 0, 255);
                     SDL_RenderFillRect(sdlApp->renderer, &vb);
 
-                    SDL_Rect dst = calculate_aspect_rect(vb, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
-                    SDL_RenderCopy(sdlApp->renderer, dvd_texture, NULL, &dst);
+                    if (g_current_job->ps.first_frame_drawn) {
+                        SDL_Rect dst = calculate_aspect_rect(vb, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
+                        SDL_RenderCopy(sdlApp->renderer, dvd_texture, NULL, &dst);
+                    }
                 }
             }
         }
-
-#endif
 
         if (!fullScr && searchButton) {
             SDL_RenderCopyEx(sdlApp->renderer, scr, NULL, &searchBoxEnabledR, 0, NULL, SDL_FLIP_NONE);
@@ -3447,7 +3463,7 @@ static int doMedia(sdl2_app *sdlApp)
         }
 
         // Show album art from file or embedded in the media file itself
-        if (!fullScr && !media_is_video())
+        if ((!fullScr && !media_is_video()) || apause)
         {
             if (albumArt != NULL) {
 
@@ -3582,9 +3598,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(albumArt);
     SDL_DestroyTexture(DefAlbumArt);
     SDL_DestroyTexture(textBox);
-#ifdef DVDNAV
     SDL_DestroyTexture(dvd_texture);
-#endif
 
     sdlApp->conf->muted = wasMuted;
 
@@ -5423,7 +5437,7 @@ static int doDepth(sdl2_app *sdlApp)
             SDL_SetRenderDrawColor(sdlApp->renderer, 70, 0, 0, 255);
             SDL_RenderFillRect(sdlApp->renderer, &red);
 
-            // Rita den tonade zonen i 6 steg från redY upp till plot.y
+            // Draw the shaded zone in 6 steps from redY up to plot.y
             int steps = 30;
             float stepHeight = (double)(redY - plot.y) / steps;
 
@@ -5431,7 +5445,7 @@ static int doDepth(sdl2_app *sdlApp)
                 SDL_Rect section;
                 section.x = plot.x;
                 section.w = plot.w;
-                // Vi ritar nerifrån och upp
+                // We draw from the bottom up
                 section.y = redY - (int)((i + 1) * stepHeight);
                 section.h = (int)stepHeight + 1; // +1 for avoiding gaps during rounding
 
