@@ -1120,7 +1120,7 @@ void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len) {
 PlayerState *g_oso_player = NULL;
 int g_volume = 100;
 
-void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
+static void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
     if (!ps || !ps->is_open || ps->paused) return;
 
     SDL_LockMutex(ps->audio_mutex);
@@ -1139,7 +1139,7 @@ void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
 
         ps->a_rindex = (ps->a_rindex + oso_n) % AUDIO_RING_SIZE;
         ps->a_avail -= oso_n;
-        ps->last_cb_ticks = SDL_GetTicks64(); // Spara exakt tidpunkt för uttaget
+        ps->last_cb_ticks = SDL_GetTicks64(); // Save the exact time of the withdrawal
 
         SDL_MixAudioFormat(stream, temp_oso, AUDIO_S16SYS, oso_n, g_volume);
     }
@@ -1217,11 +1217,11 @@ void audio_callback(void *userdata, Uint8 *stream, int len)
             SDL_UnlockMutex(rtsp_audio.mutex);
     }
 
-        // MIX IN THE OSO/DVD PLAYER AUDIO
-        if (ud && g_oso_player && !ud->mute)
-        {
-            oso_player_mix_audio(g_oso_player, stream, len);
-        }
+    // Mix in the OSO/DVD Player Audio
+    if (ud && g_oso_player && !ud->mute)
+    {
+        oso_player_mix_audio(g_oso_player, stream, len);
+    }
 
     // Soft volume for HDMI devices
     if (ud && ud->use_sw_vol && !ud->mute && ud->volume < 0.99f)
@@ -2153,12 +2153,12 @@ static int dvd_control(const int cmd, DecoderJob *job)
 
     switch (cmd)
     {
+        case CMD_PLAYSEL:
         case CMD_PLAY:
             SDL_LockMutex(g_current_job->ps.audio_mutex);
-            g_current_job->ps.run = job->ps.run = 1;
+            g_current_job->ps.run = 1;
             g_current_job->ps.paused = 0;
-            g_current_job->ps.last_cb_ticks = 0; // Börja om från 0 vid nästa ljudpaket
-            g_current_job->ps.paused = 0;     
+            g_current_job->ps.last_cb_ticks = 0;
             handled = 1;
             SDL_UnlockMutex(g_current_job->ps.audio_mutex);
             break;
@@ -2167,7 +2167,7 @@ static int dvd_control(const int cmd, DecoderJob *job)
             SDL_LockMutex(g_current_job->ps.audio_mutex);
             if (job->ps.run && !g_current_job->ps.paused) {           
                 g_current_job->ps.paused = 1;
-                g_current_job->ps.last_cb_ticks = 0; // Stoppa klockinterpoleringen
+                g_current_job->ps.last_cb_ticks = 0;
                 handled = 1;
             }
             SDL_UnlockMutex(g_current_job->ps.audio_mutex);
@@ -2205,20 +2205,19 @@ static int dvd_control(const int cmd, DecoderJob *job)
                 SDL_LockMutex(g_current_job->ps.v_mutex);
                 g_current_job->ps.paused = 1;
                 g_current_job->ps.v_size = 0;
-                g_current_job->ps.last_cb_ticks = 0; // Stoppa klockinterpoleringen
-                g_current_job->ps.run = 0;
+                g_current_job->ps.last_cb_ticks = 0;
                 g_current_job->ps.v_ctx = NULL;
+                g_current_job->ps.run = 0;
                 SDL_UnlockMutex(g_current_job->ps.v_mutex);
-                
             } else g_current_job->ps.run = 2;   // Abort if waiting
             audio.is_iso = 0;
             handled = 1;
             break;
     }
 
-    if (!handled)
-        printf("NOT = %d\n", cmd);
-    
+//    if (!handled)
+//        printf("NOT = %d\n", cmd);
+
     return handled;
 }
 

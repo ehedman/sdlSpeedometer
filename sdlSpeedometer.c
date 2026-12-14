@@ -2865,8 +2865,8 @@ static int doMedia(sdl2_app *sdlApp)
                     }
                 }
                 if (SDL_PointInRect(&p, &stopR)) {
-                    fullScr_t = fullScr = 0;
-                    command_push(CMD_STOP);
+                    apause = fullScr_t = fullScr = 0;
+                    command_push(CMD_STOP); SDL_Delay(500); command_push(CMD_STOP);
                     if (albumArt) {
                         SDL_DestroyTexture(albumArt);
                         albumArt = NULL;
@@ -2876,10 +2876,9 @@ static int doMedia(sdl2_app *sdlApp)
                         SDL_DestroyTexture(dvd_texture);
                         dvd_texture = NULL;
                     }
-                    apause = 0;
                 }
                 if (SDL_PointInRect(&p, &mquitR)) {
-                    fullScr_t = fullScr = 0;
+                    apause = fullScr_t = fullScr = 0;
                     command_push(CMD_STOP);
                     if (albumArt) {
                         SDL_DestroyTexture(albumArt);
@@ -2890,7 +2889,6 @@ static int doMedia(sdl2_app *sdlApp)
                         SDL_DestroyTexture(dvd_texture);
                         dvd_texture = NULL;
                     }
-                    apause = 0;
                     running=0;
                     break;
                 }
@@ -2986,6 +2984,7 @@ static int doMedia(sdl2_app *sdlApp)
                         command_push(CMD_STOP);
                         if (left_dirs_indx > 0) --left_dirs_indx;
                         newDir = 1;
+                        apause = 0;
                     }
                 }
 
@@ -3132,7 +3131,7 @@ static int doMedia(sdl2_app *sdlApp)
             {
                 dvd_texture = SDL_CreateTexture(sdlApp->renderer, SDL_PIXELFORMAT_YV12,
                     SDL_TEXTUREACCESS_STREAMING, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
-                apause = 1; // Await CMD_PLAY
+                    apause = 1; // Await CMD_PLAY
                 g_current_job->ps.first_frame_drawn = 0;
 
             }
@@ -3150,6 +3149,7 @@ static int doMedia(sdl2_app *sdlApp)
                     if (has_frame)
                     {
                         VideoPicture *vp = &g_current_job->ps.v_queue[g_current_job->ps.v_rindex];
+
                         int action = 1; // Draw and remove, 0 = wait (leave as is), -1 = discard (left behind)
 
                         // Lip-sync: Compare the frame's PTS against the audio clock
@@ -3160,7 +3160,6 @@ static int doMedia(sdl2_app *sdlApp)
                             if (a_clk > 0.001) {
 
                                 double diff = vp->pts - a_clk;
-
                                 if (diff > 0.008 && diff < 0.15) {
                                     // Video comes before sound: leave the box in the queue until the next round
                                     action = 0;
@@ -3172,7 +3171,7 @@ static int doMedia(sdl2_app *sdlApp)
                         }
 
                         if (action == 1) {
-                            SDL_UpdateYUVTexture(dvd_texture, NULL,
+                          SDL_UpdateYUVTexture(dvd_texture, NULL,
                                 vp->yuv_frame->data[0], vp->yuv_frame->linesize[0],
                                 vp->yuv_frame->data[1], vp->yuv_frame->linesize[1],
                                 vp->yuv_frame->data[2], vp->yuv_frame->linesize[2]);
@@ -3443,7 +3442,7 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
         }
 
-        if (media_is_iso() && !fullScr) {
+        if (media_is_iso() && !fullScr && g_current_job->ps.first_frame_drawn) {
             if (strlen(sdlApp->conf->playlist.album)) {
                 draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.album, 60, indx, 0, color_black);
             }
@@ -3478,7 +3477,6 @@ static int doMedia(sdl2_app *sdlApp)
         // Show the progress bar
         if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && SDL_AtomicGet(&sdlApp->conf->playlist.active) && !aeq_enabled)
         {
-        
             current_position = player_get_cur_pos_sec();
 
             draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.duration, 60, pgBarR.y+6, 0, color_white);
@@ -3553,8 +3551,9 @@ static int doMedia(sdl2_app *sdlApp)
             sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
         }
 
-        //if (vr.texture == NULL) 
-        //  SDL_Delay(4);
+        if (vr.texture == NULL && dvd_texture == NULL)
+            SDL_Delay(100);
+        else SDL_Delay(2);
     }
 
     int retry =(WATCHDOG_INTERVAL_MS/1000)+1;  // Force a watchdog time-out

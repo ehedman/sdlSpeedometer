@@ -245,8 +245,10 @@ static int dvd_init(DecoderJob *job)
     ps->v_idx = -1;
     ps->a_idx = -1;
 
-    title[0] = '\0';
-    duration[0] = '\0';
+    memset(title, 0, sizeof(title));
+    memset(ticks, 0, sizeof(ticks));
+    memset(duration, 0, sizeof(duration));
+
     n_ticks = 0;
     s_duration = 0;
 
@@ -263,15 +265,15 @@ static int dvd_init(DecoderJob *job)
         ticks[i] = job->ps.dvd_ctx.chapter_times[i];
     }
 
+    char dvd_path[PATH_MAX];
+
     /* Obtain the disc name using a temporary dvdnav handle. */
     dvdnav_t *dvd = NULL;
-    char dvd_path[PATH_MAX];
     const char *disc_name = NULL;
 
-    if (snprintf(dvd_path, sizeof(dvd_path), "%s%s",
-                 job->filepath, job->filename) >= (int)sizeof(dvd_path)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): DVD path is too long");
+    if (snprintf(dvd_path, sizeof(dvd_path), "%s%s", job->filepath, job->filename) >= (int)sizeof(dvd_path))
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvd_init): DVD path is too long");
         return 1;
     }
 
@@ -281,9 +283,11 @@ static int dvd_init(DecoderJob *job)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV-2");
         return 1;
     } else {
-        if (dvdnav_get_title_string(dvd, &disc_name) == DVDNAV_STATUS_OK &&
-            disc_name != NULL) {
+        if (dvdnav_get_title_string(dvd, &disc_name) == DVDNAV_STATUS_OK && disc_name != NULL) {
             snprintf(title, sizeof(title), "DVD Title:      %s", disc_name);
+        } else {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed obtain DVD Title");
+            memset(title, 0, sizeof(title));
         }
         /* Always close the temporary handle, including on title lookup error. */
         dvdnav_close(dvd);
@@ -471,7 +475,7 @@ static int dvd_init(DecoderJob *job)
         }
     }
 
-    ps->paused = 1;
+    ps->paused = 0;
     ps->out_freq = AUDIO_RATE;
     ps->out_channels = AUDIO_CHANNELS;
     ps->bytes_per_sec = AUDIO_RATE * AUDIO_CHANNELS * 2;
@@ -611,16 +615,16 @@ int dvd_decode_thread(DecoderJob *job)
         SDL_Delay(1000);
     }
 
-    if (job->ps.run == 2)   // Aborted
+    if (job->ps.run == 2) {  // Aborted
         goto cleanup;
+    }
 
     if (title[0]) {
         /*
          * Assumes album and duration are fixed-size arrays in the
          * playlist structure. Verify their declarations in dplayer.h.
          */
-        snprintf(job->playlist->album,
-                 sizeof(job->playlist->album), "%s", title);
+        snprintf(job->playlist->album, sizeof(job->playlist->album), "%s", title);
     }
 
     if (duration[0]) {
@@ -663,7 +667,7 @@ int dvd_decode_thread(DecoderJob *job)
                 avcodec_flush_buffers(job->ps.a_ctx);
             }
             if (job->ps.swr_ctx) {
-                swr_init(job->ps.swr_ctx);  // Reset the resampler's internal buffer
+                swr_init(job->ps.swr_ctx); // Nollställ resamplerns interna buffert
             }
 
             flush_video_queue(&job->ps);
@@ -879,9 +883,9 @@ int dvd_decode_thread(DecoderJob *job)
 
                     while (job->ps.v_size >= VIDEO_QUEUE_SIZE - 1 &&
                            job->ps.run && !job->ps.seek_req &&
-                           !job->ps.seek_time_req) {
-                        SDL_CondWaitTimeout(job->ps.v_cond,
-                                            job->ps.v_mutex, 20);
+                           !job->ps.seek_time_req)
+                    {
+                        SDL_CondWaitTimeout(job->ps.v_cond, job->ps.v_mutex, 20);
                     }
 
                     if (job->ps.run &&
