@@ -25,13 +25,20 @@
 #include "fplaydSpeedometer.h"
 #include "dplayer.h"
 
-static void close_dvd_nav(DvdNavCtx *ctx)
-{
-    if (ctx && ctx->nav) {
-        dvdnav_close(ctx->nav);
-        ctx->nav = NULL;
-    }
-}
+/*
+ * Functional description:
+ * The source code for the DVD player is divided into three functional blocks:
+ * 1: When the main decoder thread detects an .iso file, the `init_dvd_nav()` function
+ *   performs initial checks and collects metadata for the .iso file.
+ * 2: If step 1 is successful, the main thread executes `dvd_decode_thread()`, 
+ *   which carries out the remaining preparations required to play the .iso file.
+ *   It then enters a waiting state, awaiting a PLAY command from the GUI.
+ * 3: When a PLAY command is received, a `job->playlist` prepared by the higher-level 
+ *   application is available.
+ *   The playlist is used to exchange metadata between the decoder thread and the main application.
+ */
+
+static int debug = 0;
 
 /*
  * DVD-specific cleanup.
@@ -86,7 +93,13 @@ static void dvd_cleanup(DecoderJob *job)
         avio_context_free(&ps->avio_ctx);
     }
 
-    close_dvd_nav(&ps->dvd_ctx);
+    /*
+     * Close the DVD source navigator.
+     */
+    if (ps->dvd_ctx.nav != NULL) {
+        dvdnav_close(ps->dvd_ctx.nav);
+        ps->dvd_ctx.nav = NULL;
+    }
 
     /*
      * These synchronization objects are created by dvd_init().
@@ -112,7 +125,6 @@ static void dvd_cleanup(DecoderJob *job)
 
     ps->is_open = 0;
 }
-
 
 static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
 {
@@ -140,12 +152,19 @@ static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
                 total_copied += DVD_VIDEO_LB_LEN;
                 break;
 
+            case DVDNAV_AUDIO_STREAM_CHANGE: {
+                //ctx->a_stream_change = 1;
+                SDL_AtomicSet(&ctx->a_stream_change, 1);
+                break;
+            }
+
             case DVDNAV_CELL_CHANGE: {
                 int title_no = 0;
                 int part = 0;
 
                 dvdnav_current_title_info(ctx->nav, &title_no, &part);
                 ctx->current_chapter = part;
+
                 break;
             }
 
@@ -168,7 +187,7 @@ static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
     return total_copied;
 }
 
-// Public
+// Public function
 double get_dvd_audio_clock(DecoderJob *job)
 {
     if (!job || !job->ps.audio_mutex || job->ps.bytes_per_sec <= 0)
@@ -204,16 +223,74 @@ static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
     (void)args;
 }
 
-/*
- * These remain static to minimize changes to the existing interface.
- * This means this implementation supports only one active DVD decoder at
- * a time. Move them into DecoderJob/PlayerState if that ever changes.
- */
-static char title[80];
-static char duration[80];
-static int ticks[MAX_CHAPTERS];
-static int n_ticks;
-static int s_duration;
+// Public function
+int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
+{
+
+    memset(&job->ps.dvd_ctx, 0, sizeof(DvdNavCtx));
+
+    dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
+
+    if(!dvdnav_open2(&job->ps.dvd_ctx.nav, NULL,  &log_cb, filename)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV-1");
+        return -1;
+    }
+
+    dvdnav_set_readahead_flag(job->ps.dvd_ctx.nav, 1);
+    dvdnav_set_PGC_positioning_flag(job->ps.dvd_ctx.nav, 1);
+
+    // If title <= 0 (or if we want to find the main movie): locate the title with the longest runtime
+    int num_titles = 0;
+    dvdnav_get_number_of_titles(job->ps.dvd_ctx.nav, &num_titles);
+
+    int best_title = (title > 0) ? title : 1;
+
+    uint64_t longest_duration = 0;
+    for (int t = 1; t <= num_titles; t++) {
+        uint64_t t_dur = 0;
+
+        uint64_t *t_times = NULL;
+
+        /*int t_chapters = */ dvdnav_describe_title_chapters(job->ps.dvd_ctx.nav, t, &t_times, &t_dur);
+        if (t_times) free(t_times);
+
+        //printf("Scanning Title %d: %d chapter, %d sec\n", t, t_chapters, (int)(t_dur / KHZ90));
+
+        if (t_dur > longest_duration) {
+            longest_duration = t_dur;
+            best_title = t;
+        }
+    }
+
+    SDL_Log("doMedia: DVD: Automatically selected title %d (longest playing time)\n", best_title);
+
+    if (dvdnav_title_play(job->ps.dvd_ctx.nav, best_title) != DVDNAV_STATUS_OK) {
+        dvdnav_close(job->ps.dvd_ctx.nav);
+        job->ps.dvd_ctx.nav = NULL;
+        return -1;
+    }
+
+    dvdnav_angle_change(job->ps.dvd_ctx.nav, angle);
+    job->ps.dvd_ctx.current_title = best_title;
+    job->ps.dvd_ctx.current_chapter = 1;
+
+    // Retrieve the duration of each chapter in 90 kHz ticks and build the array of seconds for the selected title.
+    uint64_t duration = 0;
+    int count = dvdnav_describe_title_chapters(job->ps.dvd_ctx.nav, best_title, &job->ps.times, &duration);
+    if (count > 0 && job->ps.times != NULL) {
+        job->ps.dvd_ctx.total_chapters = (count < MAX_CHAPTERS) ? count : MAX_CHAPTERS;
+        uint64_t acc_ticks = 0;
+      for (int i = 0; i < job->ps.dvd_ctx.total_chapters; i++) {
+            job->ps.dvd_ctx.chapter_times[i] = (int)(acc_ticks / KHZ90);
+            acc_ticks += job->ps.times[i];
+        }
+        job->ps.dvd_ctx.total_duration_sec = (int)(duration / KHZ90);
+    } else {
+        dvdnav_get_number_of_parts(job->ps.dvd_ctx.nav, best_title, &job->ps.dvd_ctx.total_chapters);
+    }
+
+    return 0;
+}
 
 static int dvd_init(DecoderJob *job)
 {
@@ -245,25 +322,16 @@ static int dvd_init(DecoderJob *job)
     ps->v_idx = -1;
     ps->a_idx = -1;
 
-    memset(title, 0, sizeof(title));
-    memset(ticks, 0, sizeof(ticks));
-    memset(duration, 0, sizeof(duration));
-
-    n_ticks = 0;
-    s_duration = 0;
+    memset(ps->title, 0, sizeof(ps->title));
+    memset(ps->duration, 0, sizeof(ps->duration));
 
     /* Copy chapter metadata, bounded by the actual destination array. */
-    s_duration = job->ps.dvd_ctx.total_duration_sec;
-    n_ticks = job->ps.dvd_ctx.total_chapters;
+    int s_duration = job->ps.dvd_ctx.total_duration_sec;
 
-    if (n_ticks < 0)
-        n_ticks = 0;
-    if (n_ticks > MAX_CHAPTERS)
-        n_ticks = MAX_CHAPTERS;
-
-    for (int i = 0; i < n_ticks; i++) {
-        ticks[i] = job->ps.dvd_ctx.chapter_times[i];
-    }
+    if (job->ps.dvd_ctx.total_chapters < 0)
+        job->ps.dvd_ctx.total_chapters = 0;
+    if (job->ps.dvd_ctx.total_chapters > MAX_CHAPTERS)
+        job->ps.dvd_ctx.total_chapters = MAX_CHAPTERS;
 
     char dvd_path[PATH_MAX];
 
@@ -284,17 +352,18 @@ static int dvd_init(DecoderJob *job)
         return 1;
     } else {
         if (dvdnav_get_title_string(dvd, &disc_name) == DVDNAV_STATUS_OK && disc_name != NULL) {
-            snprintf(title, sizeof(title), "DVD Title:      %s", disc_name);
+            snprintf(ps->title, sizeof(ps->title), "DVD Title:      %s", disc_name);
         } else {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed obtain DVD Title");
-            memset(title, 0, sizeof(title));
+            memset(ps->title, 0, sizeof(ps->title));
         }
+
         /* Always close the temporary handle, including on title lookup error. */
         dvdnav_close(dvd);
         dvd = NULL;
     }
 
-    snprintf(duration, sizeof(duration),
+    snprintf(ps->duration, sizeof(ps->duration),
              "%-12s: %02" PRId32 ":%02" PRId32 " ",
              "duration",
              s_duration >= 0 ? s_duration / 60 : 0,
@@ -408,7 +477,7 @@ static int dvd_init(DecoderJob *job)
         return 1;
     }
 
-    /* Audio is optional in this implementation, as in the original code. */
+    /* Audio is optional in this implementation. */
     if (ps->a_idx >= 0 && a_codec) {
         ps->a_ctx = avcodec_alloc_context3(a_codec);
         if (!ps->a_ctx) {
@@ -509,24 +578,6 @@ static int dvd_init(DecoderJob *job)
     return 0;
 }
 
-static void nav_jump_chapter(DvdNavCtx *ctx, int delta)
-{
-    if (!ctx || !ctx->nav || ctx->total_chapters <= 0)
-        return;
-
-    int target = ctx->current_chapter + delta;
-
-    if (target < 1)
-        target = 1;
-    if (target > ctx->total_chapters)
-        target = ctx->total_chapters;
-
-    if (dvdnav_part_play(ctx->nav, ctx->current_title, target) ==
-        DVDNAV_STATUS_OK) {
-        ctx->current_chapter = target;
-    }
-}
-
 static void nav_seek_seconds(DvdNavCtx *ctx, int target_sec)
 {
     if (!ctx || !ctx->nav)
@@ -540,11 +591,11 @@ static void nav_seek_seconds(DvdNavCtx *ctx, int target_sec)
         target_sec = ctx->total_duration_sec;
     }
 
-    uint64_t target_pts = (uint64_t)target_sec * 90000ULL;
+    uint64_t target_pts = (uint64_t)target_sec * KHZ90;
     dvdnav_time_search(ctx->nav, target_pts);
 }
 
-
+// Public function
 void nav_set_angle(DvdNavCtx *ctx, int angle)
 {
     if (ctx && ctx->nav)
@@ -573,8 +624,10 @@ static void flush_video_queue(PlayerState *ps)
     SDL_UnlockMutex(ps->v_mutex);
 }
 
-
-/* Decoder thread (started using SDL_CreateThread). */
+/*
+ * Public function
+ * This is an extension (function call) made from the main decoder thread.
+ */
 int dvd_decode_thread(DecoderJob *job)
 {
     AVPacket *pkt = NULL;
@@ -599,107 +652,65 @@ int dvd_decode_thread(DecoderJob *job)
     double v_tb =
         av_q2d(job->ps.fmt_ctx->streams[job->ps.v_idx]->time_base);
 
-    /* Frame duration in seconds (PAL 25 fps ~= 0.04 s). */
-    double fps =
-        av_q2d(job->ps.fmt_ctx->streams[job->ps.v_idx]->avg_frame_rate);
-
-    double frame_dur =
-        (fps > 0.0 && fps <= 120.0) ? (1.0 / fps) : 0.04;
-
-    double last_valid_vpts = -1.0;
-
-    int position_base_sec = 0;
+    double a_tb =
+        av_q2d(job->ps.fmt_ctx->streams[job->ps.a_idx]->time_base);
 
     /* Wait for CMD_PLAY or abort. */
     while (!job->ps.run) {
         SDL_Delay(1000);
     }
 
-    if (job->ps.run == 2) {  // Aborted
+    if (job->ps.run == 2) {  // Abort
         goto cleanup;
     }
 
-    if (title[0]) {
+    if (job->ps.title[0]) {
         /*
          * Assumes album and duration are fixed-size arrays in the
          * playlist structure. Verify their declarations in dplayer.h.
          */
-        snprintf(job->playlist->album, sizeof(job->playlist->album), "%s", title);
+        snprintf(job->playlist->album, sizeof(job->playlist->album), "%s", job->ps.title);
     }
 
-    if (duration[0]) {
+    if (job->ps.duration[0]) {
         snprintf(job->playlist->duration,
-                 sizeof(job->playlist->duration), "%s", duration);
+                 sizeof(job->playlist->duration), "%s", job->ps.duration);
     }
 
-    for (int i = 0; i < n_ticks; i++) {
-        job->playlist->ticks[i] = ticks[i];
-    }
+    // Skip chapter ticks too close to start/end
+    int rn_ticks = 0;
 
-    job->playlist->num_ticks = n_ticks;
-    job->playlist->s_duration = s_duration;
+    if (job->ps.times != NULL)
+    {
+        long a_time;
+        int chapter_skip_s = 60;
 
-    while (job->ps.run) {
-
-        /* Handle chapter jump. */
-        if (job->ps.seek_req) {
-            int delta = job->ps.seek_delta;
-            job->ps.seek_req = 0;
-
-            job->ps.last_tracked_chapter = 0;
-            job->ps.chapter_base_clock = 0;
-
-            nav_jump_chapter(&job->ps.dvd_ctx, delta);
-
-
-            int chap = job->ps.dvd_ctx.current_chapter;
-
-            if (chap >= 1 && chap <= job->ps.dvd_ctx.total_chapters &&
-                chap <= MAX_CHAPTERS) {
-                position_base_sec =
-                    job->ps.dvd_ctx.chapter_times[chap - 1];
+        for (int i = 0; i < job->ps.dvd_ctx.total_chapters; i++) {
+            a_time = job->ps.times[i] / KHZ90;
+            if (a_time+chapter_skip_s > job->ps.dvd_ctx.total_duration_sec || a_time <chapter_skip_s) {
+                continue;
             }
+            job->playlist->ticks[rn_ticks] = a_time;
 
-            avio_flush(job->ps.avio_ctx);
-            avformat_flush(job->ps.fmt_ctx);
-            avcodec_flush_buffers(job->ps.v_ctx);
-            if (job->ps.a_ctx) {
-                avcodec_flush_buffers(job->ps.a_ctx);
-            }
-            if (job->ps.swr_ctx) {
-                swr_init(job->ps.swr_ctx); // Nollställ resamplerns interna buffert
-            }
-
-            flush_video_queue(&job->ps);
-
-            SDL_LockMutex(job->ps.audio_mutex);
-            job->ps.a_rindex = 0;
-            job->ps.a_windex = 0;
-            job->ps.a_avail = 0;
-            job->ps.last_cb_ticks = 0;
-            job->ps.audio_clock = 0.0;
-            job->ps.audio_start_pts = 0.0;
-            job->ps.has_audio_start = 0;
-            SDL_UnlockMutex(job->ps.audio_mutex);
-
-            job->ps.video_start_pts = 0.0;
-            job->ps.has_video_start = 0;
-            last_valid_vpts = -1.0;
+            if (debug) printf("CHAPTER=%d   %d\n", rn_ticks, job->playlist->ticks[rn_ticks]);
+            rn_ticks++;
         }
+        free(job->ps.times);
+    }
 
+    job->playlist->num_ticks = rn_ticks;
+    job->playlist->s_duration = job->ps.dvd_ctx.total_duration_sec;
+    job->playlist->tick_indx = 0;
+    Uint64 last_time_check = 0;
+
+    while (job->ps.run)
+    {
         /* Update current playback position approximately once per second. */
-        static Uint64 last_time_check = 0;
         Uint64 now_ms = SDL_GetTicks64();
 
         if (now_ms - last_time_check >= 1000) {
             last_time_check = now_ms;
-
-            double played_sec = get_dvd_audio_clock(job);
-
-            job->ps.current_pos_sec =
-                position_base_sec + (int)played_sec;
-
-            player_update_cur_pos_sec(job->ps.current_pos_sec);
+            player_update_cur_pos_sec(job->ps.current_pos_sec++);
         }
 
         /* Handle seek to an absolute time. */
@@ -729,20 +740,68 @@ int dvd_decode_thread(DecoderJob *job)
             job->ps.audio_clock = 0.0;
             job->ps.audio_start_pts = 0.0;
             job->ps.has_audio_start = 0;
-
-            job->ps.chapter_base_clock = 0.0;
-            job->ps.last_tracked_chapter =
-                job->ps.dvd_ctx.current_chapter;
-
-            SDL_UnlockMutex(job->ps.audio_mutex);
-
-            position_base_sec = target_sec;
-
-
+            job->ps.video_sync_offset = 0.0;
             job->ps.video_start_pts = 0.0;
             job->ps.has_video_start = 0;
+            job->ps.chapter_base_clock = 0.0;
+            job->ps.last_tracked_chapter = job->ps.dvd_ctx.current_chapter;
+            SDL_UnlockMutex(job->ps.audio_mutex);
             job->ps.current_pos_sec = target_sec;
-            last_valid_vpts = -1.0;
+        }
+
+        if (SDL_AtomicGet(&job->ps.dvd_ctx.a_stream_change))
+        {
+            SDL_AtomicSet(&job->ps.dvd_ctx.a_stream_change, 0);
+
+            if (debug) printf("DVD AUDIO STREAM CHANGE\n");
+
+            avio_flush(job->ps.avio_ctx);
+            avformat_flush(job->ps.fmt_ctx);
+            avcodec_flush_buffers(job->ps.v_ctx);
+            if (job->ps.a_ctx) {
+                avcodec_flush_buffers(job->ps.a_ctx);
+             }
+
+            if (job->ps.swr_ctx)
+                swr_init(job->ps.swr_ctx);
+
+            flush_video_queue(&job->ps);
+
+            // Clear the audio ring buffer and reset ALL clock references
+            SDL_LockMutex(job->ps.audio_mutex);
+#if 0
+            job->ps.a_rindex = 0;
+            job->ps.a_windex = 0;
+            job->ps.a_avail = 0;
+#endif
+            job->ps.last_cb_ticks = 0;
+            job->ps.audio_clock = 0.0;
+            job->ps.audio_start_pts = 0.0;
+            job->ps.has_audio_start = 0;
+            job->ps.video_sync_offset = 0.0;
+            job->ps.video_start_pts = 0.0;
+            job->ps.has_video_start = 0;
+            job->ps.chapter_base_clock = 0.0;
+            job->ps.last_tracked_chapter = job->ps.dvd_ctx.current_chapter;
+            SDL_UnlockMutex(job->ps.audio_mutex);
+        }
+
+        /* Handle chapter jump by jumping through the tick (chapter) list. */
+        if (job->ps.seek_req)
+        {
+            job->ps.seek_req = 0;
+
+            if (g_current_job->ps.seek_delta > 0 && job->playlist->tick_indx +1 <= job->playlist->num_ticks) {
+                job->ps.seek_target_sec = job->playlist->ticks[job->playlist->tick_indx++];
+                job->ps.seek_time_req = 1;
+            }
+
+            if (g_current_job->ps.seek_delta < 0 && job->playlist->tick_indx -1 >= 0) {
+                job->ps.seek_target_sec = job->playlist->ticks[--job->playlist->tick_indx];
+                job->ps.seek_time_req = 1;
+            }
+
+            if (debug) printf("SEEK TO %0.f CHAPTER=%d\n", job->ps.seek_target_sec, job->playlist->tick_indx);
         }
 
         /* Handle camera angle change. */
@@ -775,9 +834,33 @@ int dvd_decode_thread(DecoderJob *job)
         }
 
         /* AUDIO DECODING */
-        if (pkt->stream_index == job->ps.a_idx && job->ps.a_ctx) {
-            if (avcodec_send_packet(job->ps.a_ctx, pkt) == 0) {
-                while (avcodec_receive_frame(job->ps.a_ctx, frame) == 0) {
+        if (pkt->stream_index == job->ps.a_idx && job->ps.a_ctx)
+        {
+            if (avcodec_send_packet(job->ps.a_ctx, pkt) == 0)
+            {
+
+                while (avcodec_receive_frame(job->ps.a_ctx, frame) == 0)
+                {
+                    // Capture the original PTS of the first audio frame after seek.
+                    int64_t audio_ts = (frame->pts != AV_NOPTS_VALUE)
+                                     ? frame->pts
+                                     : frame->best_effort_timestamp;
+
+                    if (audio_ts != AV_NOPTS_VALUE) {
+                        SDL_LockMutex(job->ps.audio_mutex);
+
+                        if (!job->ps.has_audio_start) {
+                            job->ps.audio_start_pts = audio_ts * a_tb;
+                            job->ps.has_audio_start = 1;
+
+                            if (job->ps.has_video_start) {
+                                job->ps.video_sync_offset = job->ps.video_start_pts - job->ps.audio_start_pts;
+                            }
+                        }
+
+                        SDL_UnlockMutex(job->ps.audio_mutex);
+                    }
+
                     uint8_t *out_buf = NULL;
 
                     int out_samples = av_rescale_rnd(
@@ -806,6 +889,15 @@ int dvd_decode_thread(DecoderJob *job)
                                      "dvd_decode_thread: audio buffer allocation failed");
                         av_freep(&out_buf);
                         continue;
+                    }
+
+                    if (!job->ps.has_audio_start &&
+                        frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+
+                        job->ps.audio_start_pts =
+                            frame->best_effort_timestamp * a_tb;
+
+                        job->ps.has_audio_start = 1;
                     }
 
                     int converted = swr_convert(
@@ -855,38 +947,48 @@ int dvd_decode_thread(DecoderJob *job)
         }
 
         /* VIDEO DECODING */
-        else if (pkt->stream_index == job->ps.v_idx) {
-            if (avcodec_send_packet(job->ps.v_ctx, pkt) == 0) {
-                while (avcodec_receive_frame(job->ps.v_ctx, frame) == 0) {
+        else if (pkt->stream_index == job->ps.v_idx)
+        {
+            if (avcodec_send_packet(job->ps.v_ctx, pkt) == 0)
+            {
+                while (avcodec_receive_frame(job->ps.v_ctx, frame) == 0)
+                {
 
                     double vpts;
 
-                    if (frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                    {
                         double raw_vpts =
                             frame->best_effort_timestamp * v_tb;
 
-                        if (!job->ps.has_video_start) {
-                            job->ps.video_start_pts = raw_vpts;
-                            job->ps.has_video_start = 1;
-                        }
+                            SDL_LockMutex(job->ps.audio_mutex);
 
-                        vpts = raw_vpts - job->ps.video_start_pts;
-                    } else if (last_valid_vpts >= 0.0) {
-                        vpts = last_valid_vpts + frame_dur;
-                    } else {
-                        vpts = 0.0;
+                            if (!job->ps.has_video_start) {
+                                job->ps.video_start_pts = raw_vpts;
+                                job->ps.has_video_start = 1;
+
+                                if (job->ps.has_audio_start) {
+                                    job->ps.video_sync_offset = job->ps.video_start_pts - job->ps.audio_start_pts;
+
+                                    if (debug) printf("A/V OFFSET: %.3f sec\n", job->ps.video_sync_offset);
+                                }
+                            }
+
+                            double video_origin = job->ps.video_start_pts;
+
+                            SDL_UnlockMutex(job->ps.audio_mutex);
+
+                            vpts = raw_vpts - video_origin;
                     }
-
-                    last_valid_vpts = vpts;
 
                     SDL_LockMutex(job->ps.v_mutex);
 
                     while (job->ps.v_size >= VIDEO_QUEUE_SIZE - 1 &&
                            job->ps.run && !job->ps.seek_req &&
                            !job->ps.seek_time_req)
-                    {
-                        SDL_CondWaitTimeout(job->ps.v_cond, job->ps.v_mutex, 20);
-                    }
+                        {
+                            SDL_CondWaitTimeout(job->ps.v_cond, job->ps.v_mutex, 20);
+                        }
 
                     if (job->ps.run &&
                         !job->ps.seek_req &&
@@ -951,6 +1053,9 @@ int dvd_decode_thread(DecoderJob *job)
         }
 
         av_packet_unref(pkt);
+
+        if (job->ps.current_pos_sec >= job->ps.dvd_ctx.total_duration_sec)
+            break;
     }
 
 cleanup:

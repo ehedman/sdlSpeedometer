@@ -19,6 +19,8 @@
 
 #define JOB_TICKS_MARKS     100
 
+#define MT_TXT_SIZE     80
+
 /* -------------------------------------------------- */
 /* Commands                                           */
 /* -------------------------------------------------- */
@@ -96,17 +98,19 @@ typedef struct
     char *apath;
     SDL_AudioDeviceID audio_dev;
     int is_iso;
-    char title[80];
-    char artist[80];
-    char album[80];
-    char album_artist[80];
-    char genre[80];
-    char date[80];
-    char track[80];
-    char duration[80];
-    char comment[80];
-    int ticks[256];
+    char title[MT_TXT_SIZE];
+    char artist[MT_TXT_SIZE];
+    char album[MT_TXT_SIZE];
+    char album_artist[MT_TXT_SIZE];
+    char genre[MT_TXT_SIZE];
+    char date[MT_TXT_SIZE];
+    char track[MT_TXT_SIZE];
+    char duration[MT_TXT_SIZE];
+    char comment[MT_TXT_SIZE];
+    uint64_t *times;
+    int ticks[MAX_CHAPTERS];
     int num_ticks;
+    int tick_indx;
     int search;
 } Playlist;
 
@@ -223,6 +227,6 @@ extern int dvd_decode_thread(DecoderJob *job);
 extern double get_dvd_audio_clock(DecoderJob *job);
 extern PlayerState *g_oso_player;
 extern void nav_set_angle(DvdNavCtx *ctx, int angle);
-extern int init_dvd_nav(DvdNavCtx *ctx, const char *filename, int title, int angle);
+extern int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle);
 
 #endif /* FPLAYSPEEDOMETER_H */

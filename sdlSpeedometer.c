@@ -3158,14 +3158,16 @@ static int doMedia(sdl2_app *sdlApp)
                             double a_clk = get_dvd_audio_clock(g_current_job);
 
                             if (a_clk > 0.001) {
+                                SDL_LockMutex(g_current_job->ps.audio_mutex);
+                                double video_delay = g_current_job->ps.video_sync_offset;
+                                SDL_UnlockMutex(g_current_job->ps.audio_mutex);
 
-                                double diff = vp->pts - a_clk;
-                                if (diff > 0.008 && diff < 0.15) {
-                                    // Video comes before sound: leave the box in the queue until the next round
-                                    action = 0;
+                                double diff = vp->pts - a_clk + video_delay;
+
+                                if (diff > 0.008) {
+                                    action = 0;       // Video comes before sound: leave the box in the queue until the next round
                                 } else if (diff < -0.10 && diff > -0.50) {
-                                    // The video is >100ms behind the audio: discard the frame without rendering it
-                                    action = -1;
+                                    action = -1;      // The video is behind the audio: discard the frame without rendering it
                                 }
                             }
                         }
@@ -3549,6 +3551,17 @@ static int doMedia(sdl2_app *sdlApp)
         if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
             sd_notify(0, "WATCHDOG=1");
             sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
+        }
+
+        // React to an EOF for ISO
+        if( media_is_iso() && sdlApp->conf->playlist.s_duration) {
+            if (player_get_cur_pos_sec()+1 >= sdlApp->conf->playlist.s_duration) {
+                fullScr_t = fullScr = 0;
+                apause = 1;
+                command_push(CMD_STOP); SDL_Delay(500); command_push(CMD_STOP);
+                sdlApp->conf->playlist.duration[0] = '\0';
+                sdlApp->conf->playlist.s_duration = 0;
+            }
         }
 
         if (vr.texture == NULL && dvd_texture == NULL)

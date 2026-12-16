@@ -1132,7 +1132,10 @@ static void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
         Uint8 temp_oso[oso_n];
 
         int oso_first = AUDIO_RING_SIZE - ps->a_rindex;
-        if (oso_first > oso_n) oso_first = oso_n;
+
+        if (oso_first > oso_n) {
+            oso_first = oso_n;
+        }
 
         memcpy(temp_oso, ps->audio_ring + ps->a_rindex, oso_first);
         memcpy(temp_oso + oso_first, ps->audio_ring, oso_n - oso_first);
@@ -1513,83 +1516,6 @@ SDL_Texture *getEmbeddedArt(SDL_Renderer *renderer)
     return albumArt;
 }
 
-static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
-                              const char *fmt, va_list args)
-{
-    /* Prevents compiler warnings about unused parameters */
-    (void)priv;
-    (void)level;
-    (void)fmt;
-    (void)args;
-}
-
-int init_dvd_nav(DvdNavCtx *ctx, const char *filename, int title, int angle) {
-    memset(ctx, 0, sizeof(DvdNavCtx));
-
-    dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
-
-    if(!dvdnav_open2(&ctx->nav, NULL,  &log_cb, filename)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV-1");
-        return -1;
-    }
-
-    dvdnav_set_readahead_flag(ctx->nav, 1);
-    dvdnav_set_PGC_positioning_flag(ctx->nav, 1);
-
-    // If title <= 0 (or if we want to find the main movie): locate the title with the longest runtime
-    int num_titles = 0;
-    dvdnav_get_number_of_titles(ctx->nav, &num_titles);
-
-    int best_title = (title > 0) ? title : 1;
-
-    uint64_t longest_duration = 0;
-    for (int t = 1; t <= num_titles; t++) {
-        uint64_t t_dur = 0;
-       
-        uint64_t *t_times = NULL;
-        
-        /* int t_chapters = */ dvdnav_describe_title_chapters(ctx->nav, t, &t_times, &t_dur);
-        if (t_times) free(t_times);
-
-       // printf("Scanning Title %d: %d chapter, %d sec\n", t, t_chapters, (int)(t_dur / 90000));
-
-        if (t_dur > longest_duration) {
-            longest_duration = t_dur;
-            best_title = t;
-        }
-    }
-
-    SDL_Log("doMedia: DVD: Automatically selected title %d (longest playing time)\n", best_title);
-
-    if (dvdnav_title_play(ctx->nav, best_title) != DVDNAV_STATUS_OK) {
-        dvdnav_close(ctx->nav);
-        return -1;
-    }
-
-    dvdnav_angle_change(ctx->nav, angle);
-    ctx->current_title = best_title;
-    ctx->current_chapter = 1;
-
-    // Retrieve the duration of each chapter in 90 kHz ticks and build the array of seconds for the selected title.
-    uint64_t *times = NULL;
-    uint64_t duration = 0;
-    int count = dvdnav_describe_title_chapters(ctx->nav, best_title, &times, &duration);
-    if (count > 0 && times != NULL) {
-        ctx->total_chapters = (count < MAX_CHAPTERS) ? count : MAX_CHAPTERS;
-        uint64_t acc_ticks = 0;
-        for (int i = 0; i < ctx->total_chapters; i++) {
-            ctx->chapter_times[i] = (int)(acc_ticks / 90000);
-            acc_ticks += times[i];
-        }
-        ctx->total_duration_sec = (int)(duration / 90000);
-        free(times);
-    } else {
-        dvdnav_get_number_of_parts(ctx->nav, best_title, &ctx->total_chapters);
-    }
-
-    return 0;
-}
-
 /* -------------------------------------------------- */
 /* Decoder thread                                     */
 /* -------------------------------------------------- */
@@ -1620,11 +1546,12 @@ static int decoder_thread(void *arg)
     audio.is_iso = job->is_iso = 0;
     memset(&job->ps, 0, sizeof(PlayerState));
 
+    // DVD (ISO) videos have their own file path
     if (strcasecmp(job->filename + strlen(job->filename) - 4, ".iso") == 0)
     {           
         char buf[PATH_MAX];
         snprintf(buf, sizeof(buf), "%s%s", job->filepath, job->filename);
-        if (init_dvd_nav(&job->ps.dvd_ctx, buf, 0, 1) < 0) {
+        if (init_dvd_nav(job, buf, 0, 1) < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvdnav): Could bot open %s", buf); 
             goto cleanup;
         } else { 
@@ -1633,7 +1560,8 @@ static int decoder_thread(void *arg)
             SDL_UnlockMutex(g_job_mutex);       
             audio.is_iso = job->is_iso = 1;
             dvd_decode_thread(job);
-            job->ps.run = audio.is_iso = job->is_iso = 0;        
+            job->ps.run = audio.is_iso = job->is_iso = 0;
+            audio.cur_pos_sec = 0;
             goto cleanup;
         }
     }
@@ -2190,7 +2118,7 @@ static int dvd_control(const int cmd, DecoderJob *job)
             break;
 
         case CMD_JUMP:
-                if (job->ps.run) {
+                if (job->ps.run && !g_current_job->ps.paused) {
                     if (job->exact_video_seek_pts < 0.0) {
                         job->exact_video_seek_pts = 0.0;
                     }

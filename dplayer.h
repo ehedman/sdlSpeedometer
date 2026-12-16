@@ -15,6 +15,8 @@
 
 #define MAX_CHAPTERS 256
 
+#define KHZ90   90000ULL            // Duration of each chapter in 90 kHz ticks
+
 typedef struct {
     dvdnav_t *nav;
     int current_title;
@@ -24,6 +26,7 @@ typedef struct {
     // Array containing the start time (in seconds) for each chapter [0 .. total_chapters-1]
     int chapter_times[MAX_CHAPTERS];
     int total_duration_sec;
+    SDL_atomic_t a_stream_change;        // DVD Audio Stream Change event
 } DvdNavCtx;
 
 typedef struct {
@@ -67,6 +70,9 @@ typedef struct {
     int is_open;
     Uint64 last_cb_ticks;       // Timestamp of when audio_callback last retrieved audio
 
+    char title[80];
+    char duration[80];
+
     int last_tracked_chapter;
     Uint64 chapter_base_clock;
 
@@ -76,13 +82,17 @@ typedef struct {
     int has_audio_start;
     int first_frame_drawn;
 
+    uint64_t *times;
+
+    double video_sync_offset;   // Calculated video delay in seconds
+
     // Steering flags and time position
     volatile int run;
     volatile int paused;
     volatile int seek_req;
     volatile int seek_delta;
     volatile int seek_time_req;         // Set to 1 to seek to seek_target_sec
-    volatile double seek_target_sec;    // Måltid i sekunder
+    volatile double seek_target_sec;    // Target time in seconds
     volatile int angle_req;             // Handle camera angle change
     volatile int current_pos_sec;       // Updated every second (for progress bar)
     
