@@ -153,7 +153,6 @@ static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
                 break;
 
             case DVDNAV_AUDIO_STREAM_CHANGE: {
-                //ctx->a_stream_change = 1;
                 SDL_AtomicSet(&ctx->a_stream_change, 1);
                 break;
             }
@@ -477,7 +476,7 @@ static int dvd_init(DecoderJob *job)
         return 1;
     }
 
-    /* Audio is optional in this implementation. */
+    /* This player path requires an audio stream. */
     if (ps->a_idx >= 0 && a_codec) {
         ps->a_ctx = avcodec_alloc_context3(a_codec);
         if (!ps->a_ctx) {
@@ -791,17 +790,47 @@ int dvd_decode_thread(DecoderJob *job)
         {
             job->ps.seek_req = 0;
 
-            if (g_current_job->ps.seek_delta > 0 && job->playlist->tick_indx +1 <= job->playlist->num_ticks) {
-                job->ps.seek_target_sec = job->playlist->ticks[job->playlist->tick_indx++];
+            int f_tick_indx = -1;
+
+            // Seek next chapter from current position sec.
+            if (g_current_job->ps.seek_direction > 0)
+            {
+                for (int i = 0; i < job->playlist->num_ticks; i++)
+                {
+                    if (job->ps.current_pos_sec < job->playlist->ticks[i]) {
+                        f_tick_indx = i;
+                        break;
+                    }
+                }
+            }
+
+
+            // Seek previous chapter with a 2-second grace window.
+            if (g_current_job->ps.seek_direction < 0)
+            {
+                const double grace_sec = 2.0;
+
+                for (int i = job->playlist->num_ticks - 1; i >= 0; i--)
+                {
+                    if (job->playlist->ticks[i] < job->ps.current_pos_sec - grace_sec) {
+                        f_tick_indx = i;
+                        break;
+                    }
+                }
+
+                // Fall back to the first chapter if already near the start.
+                if (f_tick_indx < 0 && job->playlist->num_ticks > 0) {
+                    f_tick_indx = 0;
+                }
+            }
+
+            if (f_tick_indx >= 0 && f_tick_indx < job->playlist->num_ticks) {
+                job->ps.seek_target_sec = job->playlist->ticks[f_tick_indx];
+                job->playlist->tick_indx = f_tick_indx;
                 job->ps.seek_time_req = 1;
             }
 
-            if (g_current_job->ps.seek_delta < 0 && job->playlist->tick_indx -1 >= 0) {
-                job->ps.seek_target_sec = job->playlist->ticks[--job->playlist->tick_indx];
-                job->ps.seek_time_req = 1;
-            }
-
-            if (debug) printf("SEEK TO %0.f CHAPTER=%d\n", job->ps.seek_target_sec, job->playlist->tick_indx);
+            if (debug && f_tick_indx >=0) printf("SEEK TO %0.f CHAPTER=%d\n", job->ps.seek_target_sec, job->playlist->tick_indx);
         }
 
         /* Handle camera angle change. */

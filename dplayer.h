@@ -90,7 +90,7 @@ typedef struct {
     volatile int run;
     volatile int paused;
     volatile int seek_req;
-    volatile int seek_delta;
+    volatile int seek_direction;
     volatile int seek_time_req;         // Set to 1 to seek to seek_target_sec
     volatile double seek_target_sec;    // Target time in seconds
     volatile int angle_req;             // Handle camera angle change

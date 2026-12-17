@@ -2103,7 +2103,7 @@ static int dvd_control(const int cmd, DecoderJob *job)
 
         case CMD_NEXT:
             if (job->ps.run && !g_current_job->ps.paused) {  
-                g_current_job->ps.seek_delta = 1;
+                g_current_job->ps.seek_direction = 1;
                 g_current_job->ps.seek_req = 1;
                 handled = 1;
             }
@@ -2111,7 +2111,7 @@ static int dvd_control(const int cmd, DecoderJob *job)
 
         case CMD_PREVIOUS:
             if (job->ps.run && !g_current_job->ps.paused) {
-                g_current_job->ps.seek_delta = -1;
+                g_current_job->ps.seek_direction = -1;
                 g_current_job->ps.seek_req = 1;
                 handled = 1;
             }
