@@ -983,7 +983,7 @@ int dvd_decode_thread(DecoderJob *job)
                 while (avcodec_receive_frame(job->ps.v_ctx, frame) == 0)
                 {
 
-                    double vpts;
+                    double vpts = 0.0f;
 
                     if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
                     {
