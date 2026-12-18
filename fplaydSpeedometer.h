@@ -201,7 +201,7 @@ extern int control_thread(void *arg);
 extern int command_push(PlayerCommand cmd);
 extern int scandirs(Playlist *plist);
 extern void show_audio_metadata(Playlist *pl);
-extern void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len);
+extern void hdmi_capture_callback(void *userdata, Uint8 *stream, int len);
 extern RTSPAudioBuffer rtsp_audio;
 extern void player_set_cur_pos_sec(double s);
 extern int player_get_cur_pos_sec(void);
@@ -225,7 +225,7 @@ extern void freeEmbeddedArt(void);
 extern int media_is_iso(void);
 extern int dvd_decode_thread(DecoderJob *job);
 extern double get_dvd_audio_clock(DecoderJob *job);
-extern PlayerState *g_oso_player;
+extern PlayerState *g_dvd_audio;
 extern void nav_set_angle(DvdNavCtx *ctx, int angle);
 extern int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle);
 

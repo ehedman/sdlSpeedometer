@@ -3173,6 +3173,7 @@ static int doMedia(sdl2_app *sdlApp)
                         }
 
                         if (action == 1) {
+
                           SDL_UpdateYUVTexture(dvd_texture, NULL,
                                 vp->yuv_frame->data[0], vp->yuv_frame->linesize[0],
                                 vp->yuv_frame->data[1], vp->yuv_frame->linesize[1],
@@ -7118,7 +7119,7 @@ static int threadAudio(void *ptr)
     wanted_spec.format = AUDIO_S16SYS;
     wanted_spec.channels = AUDIO_CHANNELS;
     wanted_spec.samples = AUDIO_BUFFER;
-    wanted_spec.callback = HDMI_Capture_Callback;
+    wanted_spec.callback = hdmi_capture_callback;
     wanted_spec.userdata = doRun;
 
     // Open the recording device (Set the second parameter to 1 for Capture)
@@ -7136,7 +7137,7 @@ static int threadAudio(void *ptr)
     SDL_PauseAudioDevice(doRun->conf->deviceId, 0); // Default system sink
 
     // The thread now just needs to "sleep" and stay alive as long as the app is running.
-    // All audio processing takes place asynchronously in HDMI_Capture_Callback!
+    // All audio processing takes place asynchronously in hdmi_capture_callback!
     while (doRun->run) {
         SDL_Delay(100);
     }

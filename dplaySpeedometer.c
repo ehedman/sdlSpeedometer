@@ -132,7 +132,7 @@ static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
     uint8_t sector[DVD_VIDEO_LB_LEN];
     int total_copied = 0;
 
-    if (!ctx || !ctx->nav || !buf || buf_size < 0)
+    if (!ctx || !ctx->nav || !buf || buf_size < DVD_VIDEO_LB_LEN)
         return AVERROR_EOF;
 
     while (total_copied + DVD_VIDEO_LB_LEN <= buf_size) {
@@ -142,28 +142,70 @@ static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
         dvdnav_status_t st =
             dvdnav_get_next_block(ctx->nav, sector, &event, &len);
 
-        if (st == DVDNAV_STATUS_ERR) {
+        if (st == DVDNAV_STATUS_ERR)
             return (total_copied > 0) ? total_copied : AVERROR_EOF;
-        }
 
         switch (event) {
+
             case DVDNAV_BLOCK_OK:
                 memcpy(buf + total_copied, sector, DVD_VIDEO_LB_LEN);
                 total_copied += DVD_VIDEO_LB_LEN;
                 break;
 
-            case DVDNAV_AUDIO_STREAM_CHANGE: {
-                SDL_AtomicSet(&ctx->a_stream_change, 1);
+            case DVDNAV_NAV_PACKET: {
+                pci_t *pci = dvdnav_get_current_nav_pci(ctx->nav);
+                if (pci) {
+                    int64_t s_ptm = (int64_t)pci->pci_gi.vobu_s_ptm;
+                    int64_t e_ptm = (int64_t)pci->pci_gi.vobu_e_ptm;
+
+                    /* If the start PTS for this VOBU does not begin where the previous one ended */
+                    if (ctx->has_prev_vobu &&
+                        llabs(s_ptm - ctx->prev_vobu_e_ptm) > 9000) { /* > 100 ms */
+                        if (total_copied > 0) {
+                            /* Do not leave a new VOBU behind in the same read call */
+                            ctx->pending_discont = 1;
+                            ctx->new_vobu_s_ptm = s_ptm;
+                            ctx->prev_vobu_e_ptm = e_ptm;
+                            return total_copied;
+                        }
+                        ctx->pending_discont = 1;
+                        ctx->new_vobu_s_ptm = s_ptm;
+                    }
+                    ctx->prev_vobu_e_ptm = e_ptm;
+                    ctx->has_prev_vobu = 1;
+                }
                 break;
             }
+
+            case DVDNAV_AUDIO_STREAM_CHANGE:
+                if (total_copied > 0)
+                    return total_copied;
+                break;
+
+            case DVDNAV_VTS_CHANGE:
+            case DVDNAV_HOP_CHANNEL:
+                ctx->pending_discont = 1;
+                ctx->has_prev_vobu = 0;
+                if (total_copied > 0)
+                    return total_copied;
+                break;
 
             case DVDNAV_CELL_CHANGE: {
                 int title_no = 0;
                 int part = 0;
+                dvdnav_cell_change_event_t *cc =
+                    (dvdnav_cell_change_event_t *)sector;
 
                 dvdnav_current_title_info(ctx->nav, &title_no, &part);
                 ctx->current_chapter = part;
 
+                /* A new cell on a music DVD often resets the VOB clock to ~0 */
+                if (cc && len >= (int)sizeof(*cc)) {
+                    ctx->cell_pg_start = cc->pg_start;
+                }
+                ctx->pending_discont = 1;
+                if (total_copied > 0)
+                    return total_copied;
                 break;
             }
 
@@ -185,7 +227,6 @@ static int read_dvd_nav_packet(void *opaque, uint8_t *buf, int buf_size)
 
     return total_copied;
 }
-
 // Public function
 double get_dvd_audio_clock(DecoderJob *job)
 {
@@ -209,7 +250,7 @@ double get_dvd_audio_clock(DecoderJob *job)
         }
     }
 
-    return pts;
+    return (pts > 0.0) ? pts : 0.0;
 }
 
 // Silent DVD Log
@@ -570,7 +611,7 @@ static int dvd_init(DecoderJob *job)
      * player pointer connects its callback to this DVD PlayerState.
      */
     if (ps->a_ctx) {
-        g_oso_player = ps;
+        g_dvd_audio = ps;
         ps->is_open = 1;
     }
 
@@ -709,7 +750,8 @@ int dvd_decode_thread(DecoderJob *job)
 
         if (now_ms - last_time_check >= 1000) {
             last_time_check = now_ms;
-            player_update_cur_pos_sec(job->ps.current_pos_sec++);
+            if(!job->ps.paused)
+                player_update_cur_pos_sec(job->ps.current_pos_sec++);
         }
 
         /* Handle seek to an absolute time. */
@@ -748,43 +790,6 @@ int dvd_decode_thread(DecoderJob *job)
             job->ps.current_pos_sec = target_sec;
         }
 
-        if (SDL_AtomicGet(&job->ps.dvd_ctx.a_stream_change))
-        {
-            SDL_AtomicSet(&job->ps.dvd_ctx.a_stream_change, 0);
-
-            if (debug) printf("DVD AUDIO STREAM CHANGE\n");
-
-            avio_flush(job->ps.avio_ctx);
-            avformat_flush(job->ps.fmt_ctx);
-            avcodec_flush_buffers(job->ps.v_ctx);
-            if (job->ps.a_ctx) {
-                avcodec_flush_buffers(job->ps.a_ctx);
-             }
-
-            if (job->ps.swr_ctx)
-                swr_init(job->ps.swr_ctx);
-
-            flush_video_queue(&job->ps);
-
-            // Clear the audio ring buffer and reset ALL clock references
-            SDL_LockMutex(job->ps.audio_mutex);
-#if 0
-            job->ps.a_rindex = 0;
-            job->ps.a_windex = 0;
-            job->ps.a_avail = 0;
-#endif
-            job->ps.last_cb_ticks = 0;
-            job->ps.audio_clock = 0.0;
-            job->ps.audio_start_pts = 0.0;
-            job->ps.has_audio_start = 0;
-            job->ps.video_sync_offset = 0.0;
-            job->ps.video_start_pts = 0.0;
-            job->ps.has_video_start = 0;
-            job->ps.chapter_base_clock = 0.0;
-            job->ps.last_tracked_chapter = job->ps.dvd_ctx.current_chapter;
-            SDL_UnlockMutex(job->ps.audio_mutex);
-        }
-
         /* Handle chapter jump by jumping through the tick (chapter) list. */
         if (job->ps.seek_req)
         {
@@ -803,7 +808,6 @@ int dvd_decode_thread(DecoderJob *job)
                     }
                 }
             }
-
 
             // Seek previous chapter with a 2-second grace window.
             if (g_current_job->ps.seek_direction < 0)
@@ -865,12 +869,11 @@ int dvd_decode_thread(DecoderJob *job)
         /* AUDIO DECODING */
         if (pkt->stream_index == job->ps.a_idx && job->ps.a_ctx)
         {
-            if (avcodec_send_packet(job->ps.a_ctx, pkt) == 0)
+            int send_ret = avcodec_send_packet(job->ps.a_ctx, pkt);
+            if (send_ret == 0 || send_ret == AVERROR(EAGAIN))
             {
-
                 while (avcodec_receive_frame(job->ps.a_ctx, frame) == 0)
                 {
-                    // Capture the original PTS of the first audio frame after seek.
                     int64_t audio_ts = (frame->pts != AV_NOPTS_VALUE)
                                      ? frame->pts
                                      : frame->best_effort_timestamp;
@@ -883,14 +886,13 @@ int dvd_decode_thread(DecoderJob *job)
                             job->ps.has_audio_start = 1;
 
                             if (job->ps.has_video_start) {
-                                job->ps.video_sync_offset = job->ps.video_start_pts - job->ps.audio_start_pts;
+                                job->ps.video_sync_offset =
+                                    job->ps.video_start_pts - job->ps.audio_start_pts;
                             }
                         }
 
                         SDL_UnlockMutex(job->ps.audio_mutex);
                     }
-
-                    uint8_t *out_buf = NULL;
 
                     int out_samples = av_rescale_rnd(
                         swr_get_delay(job->ps.swr_ctx,
@@ -901,113 +903,153 @@ int dvd_decode_thread(DecoderJob *job)
                         AV_ROUND_UP
                     );
 
-                    if (out_samples <= 0)
+                    if (out_samples <= 0) {
+                        av_frame_unref(frame);
                         continue;
+                    }
 
-                    int alloc_ret = av_samples_alloc(
-                        &out_buf,
+                    int req_bytes = av_samples_get_buffer_size(
                         NULL,
                         job->ps.out_channels,
                         out_samples,
                         AV_SAMPLE_FMT_S16,
-                        0
+                        1
                     );
 
-                    if (alloc_ret < 0 || !out_buf) {
-                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                                     "dvd_decode_thread: audio buffer allocation failed");
-                        av_freep(&out_buf);
+                    if (req_bytes < 0) {
+                        av_frame_unref(frame);
                         continue;
                     }
 
-                    if (!job->ps.has_audio_start &&
-                        frame->best_effort_timestamp != AV_NOPTS_VALUE) {
-
-                        job->ps.audio_start_pts =
-                            frame->best_effort_timestamp * a_tb;
-
-                        job->ps.has_audio_start = 1;
+                    av_fast_malloc(&job->ps.dvd_ctx.out_buf, &job->ps.dvd_ctx.out_buf_size, (size_t)req_bytes);
+                    if (!job->ps.dvd_ctx.out_buf) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                     "dvd_decode_thread: audio buffer allocation failed");
+                        av_frame_unref(frame);
+                        continue;
                     }
 
+                    uint8_t *out_planes[1] = { job->ps.dvd_ctx.out_buf };
                     int converted = swr_convert(
                         job->ps.swr_ctx,
-                        &out_buf,
+                        out_planes,
                         out_samples,
                         (const uint8_t **)frame->data,
                         frame->nb_samples
                     );
 
                     if (converted > 0) {
-                        int bytes =
+                        int total_bytes =
                             converted * job->ps.out_channels * 2;
+                        int offset = 0;
 
-                        SDL_LockMutex(job->ps.audio_mutex);
+                        while (offset < total_bytes &&
+                               job->ps.run &&
+                               !job->ps.seek_req &&
+                               !job->ps.seek_time_req)
+                        {
+                            SDL_LockMutex(job->ps.audio_mutex);
 
-                        int space = AUDIO_RING_SIZE - job->ps.a_avail;
-                        if (bytes > space)
-                            bytes = space;
+                            int space = AUDIO_RING_SIZE - job->ps.a_avail;
+                            int chunk = total_bytes - offset;
+                            if (chunk > space)
+                                chunk = space;
 
-                        if (bytes > 0) {
-                            int first = AUDIO_RING_SIZE - job->ps.a_windex;
-                            if (first > bytes)
-                                first = bytes;
+                            if (chunk > 0) {
+                                int first = AUDIO_RING_SIZE - job->ps.a_windex;
+                                if (first > chunk)
+                                    first = chunk;
 
-                            memcpy(job->ps.audio_ring + job->ps.a_windex,
-                                   out_buf, first);
+                                memcpy(job->ps.audio_ring + job->ps.a_windex,
+                                       job->ps.dvd_ctx.out_buf + offset, first);
 
-                            memcpy(job->ps.audio_ring,
-                                   out_buf + first, bytes - first);
+                                if (chunk > first) {
+                                    memcpy(job->ps.audio_ring,
+                                           job->ps.dvd_ctx.out_buf + offset + first,
+                                           chunk - first);
+                                }
 
-                            job->ps.a_windex =
-                                (job->ps.a_windex + bytes) % AUDIO_RING_SIZE;
-                            job->ps.a_avail += bytes;
+                                job->ps.a_windex =
+                                    (job->ps.a_windex + chunk) % AUDIO_RING_SIZE;
+                                job->ps.a_avail += chunk;
+                                job->ps.audio_clock +=
+                                    (double)chunk / job->ps.bytes_per_sec;
+                                offset += chunk;
+
+                                SDL_UnlockMutex(job->ps.audio_mutex);
+                            } else {
+                                SDL_UnlockMutex(job->ps.audio_mutex);
+                                SDL_Delay(2);
+                            }
                         }
-
-                                               job->ps.audio_clock +=
-                            (double)bytes / job->ps.bytes_per_sec;
-
-                        SDL_UnlockMutex(job->ps.audio_mutex);
-
                     }
 
-                    av_freep(&out_buf);
+                    av_frame_unref(frame);
                 }
             }
         }
-
         /* VIDEO DECODING */
-        else if (pkt->stream_index == job->ps.v_idx)
+        else if (pkt->stream_index == job->ps.v_idx && job->ps.v_ctx)
         {
-            if (avcodec_send_packet(job->ps.v_ctx, pkt) == 0)
+            int send_ret = avcodec_send_packet(job->ps.v_ctx, pkt);
+            if (send_ret == 0 || send_ret == AVERROR(EAGAIN))
             {
                 while (avcodec_receive_frame(job->ps.v_ctx, frame) == 0)
                 {
-
-                    double vpts = 0.0f;
+                    double vpts = job->ps.last_out_vpts;
 
                     if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
                     {
                         double raw_vpts =
                             frame->best_effort_timestamp * v_tb;
+                        double frame_dur = (frame->duration > 0)
+                            ? (frame->duration * v_tb)
+                            : 0.04;
 
-                            SDL_LockMutex(job->ps.audio_mutex);
+                        SDL_LockMutex(job->ps.audio_mutex);
 
-                            if (!job->ps.has_video_start) {
-                                job->ps.video_start_pts = raw_vpts;
-                                job->ps.has_video_start = 1;
+                        if (!job->ps.has_video_start) {
+                            job->ps.video_start_pts  = raw_vpts;
+                            job->ps.video_pts_offset = -raw_vpts;
+                            job->ps.last_raw_vpts    = raw_vpts;
+                            job->ps.last_out_vpts    = 0.0;
+                            job->ps.has_last_vpts    = 1;
+                            job->ps.has_video_start  = 1;
 
-                                if (job->ps.has_audio_start) {
-                                    job->ps.video_sync_offset = job->ps.video_start_pts - job->ps.audio_start_pts;
+                            if (job->ps.has_audio_start) {
+                                job->ps.video_sync_offset =
+                                    job->ps.video_start_pts - job->ps.audio_start_pts;
 
-                                    if (debug) printf("A/V OFFSET: %.3f sec\n", job->ps.video_sync_offset);
+                                if (debug)
+                                    printf("A/V OFFSET: %.3f sec\n",
+                                           job->ps.video_sync_offset);
+                            }
+                        } else if (job->ps.has_last_vpts) {
+                            double delta = raw_vpts - job->ps.last_raw_vpts;
+
+                            if (fabs(delta) > 0.5 || job->ps.dvd_ctx.pending_discont) {
+                                double expected_out =
+                                    job->ps.last_out_vpts + frame_dur;
+                                job->ps.video_pts_offset =
+                                    expected_out - raw_vpts;
+                                    job->ps.dvd_ctx.pending_discont = 0;
+
+                                if (debug) {
+                                    printf("VIDEO PTS DISCONT: raw %.3f -> %.3f, new offset %.3f\n",
+                                           job->ps.last_raw_vpts,
+                                           raw_vpts,
+                                           job->ps.video_pts_offset);
                                 }
                             }
 
-                            double video_origin = job->ps.video_start_pts;
+                            job->ps.last_raw_vpts = raw_vpts;
+                        }
 
-                            SDL_UnlockMutex(job->ps.audio_mutex);
+                        vpts = raw_vpts + job->ps.video_pts_offset;
+                        if (vpts > job->ps.last_out_vpts)
+                            job->ps.last_out_vpts = vpts;
 
-                            vpts = raw_vpts - video_origin;
+                        SDL_UnlockMutex(job->ps.audio_mutex);
                     }
 
                     SDL_LockMutex(job->ps.v_mutex);
@@ -1015,9 +1057,9 @@ int dvd_decode_thread(DecoderJob *job)
                     while (job->ps.v_size >= VIDEO_QUEUE_SIZE - 1 &&
                            job->ps.run && !job->ps.seek_req &&
                            !job->ps.seek_time_req)
-                        {
-                            SDL_CondWaitTimeout(job->ps.v_cond, job->ps.v_mutex, 20);
-                        }
+                    {
+                        SDL_CondWaitTimeout(job->ps.v_cond, job->ps.v_mutex, 20);
+                    }
 
                     if (job->ps.run &&
                         !job->ps.seek_req &&
@@ -1028,11 +1070,14 @@ int dvd_decode_thread(DecoderJob *job)
                         int frame_ok = 0;
 
                         if (job->ps.sws_ctx) {
-                            /*
-                             * Keep the destination buffer between frames.
-                             * Allocate it once; make it writable before reuse.
-                             */
-                            if (!dst->buf[0]) {
+                            int need_alloc =
+                                !dst->buf[0] ||
+                                dst->format != AV_PIX_FMT_YUV420P ||
+                                dst->width != job->ps.v_ctx->width ||
+                                dst->height != job->ps.v_ctx->height;
+
+                            if (need_alloc) {
+                                av_frame_unref(dst);
                                 dst->format = AV_PIX_FMT_YUV420P;
                                 dst->width = job->ps.v_ctx->width;
                                 dst->height = job->ps.v_ctx->height;
@@ -1049,7 +1094,7 @@ int dvd_decode_thread(DecoderJob *job)
                                     (const uint8_t * const *)frame->data,
                                     frame->linesize,
                                     0,
-                                    job->ps.v_ctx->height,
+                                    frame->height,
                                     dst->data,
                                     dst->linesize
                                 );
@@ -1058,10 +1103,6 @@ int dvd_decode_thread(DecoderJob *job)
                                     frame_ok = 0;
                             }
                         } else {
-                            /*
-                             * av_frame_ref() requires an unreferenced
-                             * destination frame before taking a new reference.
-                             */
                             av_frame_unref(dst);
 
                             if (av_frame_ref(dst, frame) >= 0)
@@ -1073,10 +1114,12 @@ int dvd_decode_thread(DecoderJob *job)
                             job->ps.v_windex =
                                 (job->ps.v_windex + 1) % VIDEO_QUEUE_SIZE;
                             job->ps.v_size++;
+                            SDL_CondSignal(job->ps.v_cond);
                         }
                     }
 
                     SDL_UnlockMutex(job->ps.v_mutex);
+                    av_frame_unref(frame);
                 }
             }
         }
@@ -1095,7 +1138,7 @@ cleanup:
      * PlayerState and stopped the video consumer. The shared SDL audio device
      * itself remains open for the lifetime of the application.
      *
-     * If g_oso_player is read by the audio callback, the application should
+     * If g_dvd_audio is read by the audio callback, the application should
      * detach it under SDL_LockAudioDevice()/SDL_UnlockAudioDevice() before
      * destroying audio_mutex. That device-level coordination belongs at the
      * point where the application ends this DVD session.
@@ -1103,13 +1146,17 @@ cleanup:
     /*
      * The SDL audio device belongs to the application and stays open.
      * Locking it waits for an in-progress callback and prevents the callback
-     * from reading g_oso_player while we detach this DVD PlayerState.
+     * from reading g_dvd_audio while we detach this DVD PlayerState.
      */
+
+    av_freep(&job->ps.dvd_ctx.out_buf);
+    job->ps.dvd_ctx.out_buf_size = 0;
+
     if (job->ps.audio_dev)
         SDL_LockAudioDevice(job->ps.audio_dev);
 
-    if (g_oso_player == &job->ps)
-        g_oso_player = NULL;
+    if (g_dvd_audio == &job->ps)
+        g_dvd_audio = NULL;
 
     if (job->ps.audio_dev)
         SDL_UnlockAudioDevice(job->ps.audio_dev);

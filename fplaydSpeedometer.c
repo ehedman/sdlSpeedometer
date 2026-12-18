@@ -502,6 +502,7 @@ DecoderJob *g_current_job = NULL;
 SDL_mutex *g_job_mutex = NULL;
 DecoderJob *job = NULL;
 VideoRenderer vr = {0};
+PlayerState *g_dvd_audio = NULL;
 
 
 static void init_rtsp_audio(AudioProps *apropps)
@@ -1068,7 +1069,7 @@ static int ring_write(DecoderJob *job,
 /* Callback for the HDMI audio source                 */
 /* -------------------------------------------------- */
 
-void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len) {
+void hdmi_capture_callback(void *userdata, Uint8 *stream, int len) {
     audRunner *doRun = (audRunner *)userdata;
 
     if (doRun->mute || !doRun->hdmi_resampler) {
@@ -1115,39 +1116,6 @@ void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len) {
 
     SDL_UnlockMutex(audio.mutex);
     free(converted_buffer);
-}
-
-PlayerState *g_oso_player = NULL;
-int g_volume = 100;
-
-static void oso_player_mix_audio(PlayerState *ps, Uint8 *stream, int len) {
-    if (!ps || !ps->is_open || ps->paused) return;
-
-    SDL_LockMutex(ps->audio_mutex);
-
-    int oso_n = ps->a_avail;
-    if (oso_n > len) oso_n = len;
-
-    if (oso_n > 0) {
-        Uint8 temp_oso[oso_n];
-
-        int oso_first = AUDIO_RING_SIZE - ps->a_rindex;
-
-        if (oso_first > oso_n) {
-            oso_first = oso_n;
-        }
-
-        memcpy(temp_oso, ps->audio_ring + ps->a_rindex, oso_first);
-        memcpy(temp_oso + oso_first, ps->audio_ring, oso_n - oso_first);
-
-        ps->a_rindex = (ps->a_rindex + oso_n) % AUDIO_RING_SIZE;
-        ps->a_avail -= oso_n;
-        ps->last_cb_ticks = SDL_GetTicks64(); // Save the exact time of the withdrawal
-
-        SDL_MixAudioFormat(stream, temp_oso, AUDIO_S16SYS, oso_n, g_volume);
-    }
-
-    SDL_UnlockMutex(ps->audio_mutex);
 }
 
 /* -------------------------------------------------- */
@@ -1220,10 +1188,35 @@ void audio_callback(void *userdata, Uint8 *stream, int len)
             SDL_UnlockMutex(rtsp_audio.mutex);
     }
 
-    // Mix in the OSO/DVD Player Audio
-    if (ud && g_oso_player && !ud->mute)
+    //  MIX IN THE ISO/DVD AUDIO
+    if (ud && g_dvd_audio && g_dvd_audio->is_open && !g_dvd_audio->paused)
     {
-        oso_player_mix_audio(g_oso_player, stream, len);
+        SDL_LockMutex(g_dvd_audio->audio_mutex);
+
+        int dvd_n = g_dvd_audio->a_avail;
+        if (dvd_n > len) dvd_n = len;
+
+        if (dvd_n > 0) {
+            Uint8 temp_dvd[dvd_n];
+
+            int dvd_first = AUDIO_RING_SIZE - g_dvd_audio->a_rindex;
+
+            if (dvd_first > dvd_n) {
+                dvd_first = dvd_n;
+            }
+
+            memcpy(temp_dvd, g_dvd_audio->audio_ring + g_dvd_audio->a_rindex, dvd_first);
+            memcpy(temp_dvd + dvd_first, g_dvd_audio->audio_ring, dvd_n - dvd_first);
+
+            g_dvd_audio->a_rindex = (g_dvd_audio->a_rindex + dvd_n) % AUDIO_RING_SIZE;
+            g_dvd_audio->a_avail -= dvd_n;
+            g_dvd_audio->last_cb_ticks = SDL_GetTicks64(); // Save the exact time of the withdrawal
+
+            if (!ud->mute)
+                SDL_MixAudioFormat(stream, temp_dvd, AUDIO_S16SYS, dvd_n, SDL_MIX_MAXVOLUME);
+        }
+
+        SDL_UnlockMutex(g_dvd_audio->audio_mutex);
     }
 
     // Soft volume for HDMI devices
@@ -1544,12 +1537,16 @@ static int decoder_thread(void *arg)
 
     job->ps.run = 0;
     audio.is_iso = job->is_iso = 0;
-    memset(&job->ps, 0, sizeof(PlayerState));
 
     // DVD (ISO) videos have their own file path
-    if (strcasecmp(job->filename + strlen(job->filename) - 4, ".iso") == 0)
-    {           
+    size_t len = strlen(job->filename);
+    if (len >= 4 && strcasecmp(job->filename + len - 4, ".iso") == 0)
+    {
+        memset(&job->ps, 0, sizeof(PlayerState));
+        job->ps.v_idx = -1;
+        job->ps.a_idx = -1;
         char buf[PATH_MAX];
+
         snprintf(buf, sizeof(buf), "%s%s", job->filepath, job->filename);
         if (init_dvd_nav(job, buf, 0, 1) < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvdnav): Could bot open %s", buf); 

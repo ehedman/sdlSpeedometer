@@ -386,7 +386,7 @@ Enter the audible high current level warning message
 
 do_set_media_path() {
     whiptail --msgbox "\
-Enter the folder path to audio files
+Enter the folder path to audio/video files
 " 20 70 1
 
   CURRENT_CURRENT_MEDIA_PATH=$(sqlite3 $SPEEDOMETER_DB 'SELECT mpath FROM config;')
@@ -526,7 +526,7 @@ do_config_menu() {
     "21 Voltage warning" "Enter the audible low voltage level warning" \
     "22 Current warning" "Enter the audible high current level warning" \
     "23 Audio Device" "Enter the audio device used for warnings and media" \
-    "24 Media Path" "Enter the path to audio files (Music)" \
+    "24 Media Path" "Enter the path to audio/video files" \
     "25 RTSP Camera" "Enter the URL for an RTSP Camera" \
     "26 Configuration" "Run raspi-config" \
     3>&1 1>&2 2>&3)

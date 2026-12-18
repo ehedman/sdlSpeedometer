@@ -7,6 +7,7 @@
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 #include <dvdnav/dvdnav.h>
+#include <dvdread/nav_read.h>
 
 #define VIDEO_QUEUE_SIZE 24
 //#define VIDEO_QUEUE_SIZE 60
@@ -26,7 +27,15 @@ typedef struct {
     // Array containing the start time (in seconds) for each chapter [0 .. total_chapters-1]
     int chapter_times[MAX_CHAPTERS];
     int total_duration_sec;
-    SDL_atomic_t a_stream_change;        // DVD Audio Stream Change event
+
+    int     has_prev_vobu;
+    int     pending_discont;
+    int64_t new_vobu_s_ptm;
+    int64_t prev_vobu_e_ptm;
+    int64_t cell_pg_start;
+    uint8_t *out_buf;
+    unsigned int out_buf_size;
+
 } DvdNavCtx;
 
 typedef struct {
@@ -95,7 +104,12 @@ typedef struct {
     volatile double seek_target_sec;    // Target time in seconds
     volatile int angle_req;             // Handle camera angle change
     volatile int current_pos_sec;       // Updated every second (for progress bar)
-    
+
+    int    has_last_vpts;
+    double last_raw_vpts;
+    double last_out_vpts;
+    double video_pts_offset;
+
 } PlayerState;
 
 #endif
