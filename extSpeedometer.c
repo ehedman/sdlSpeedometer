@@ -275,7 +275,7 @@ static int dvd_read_packet(void *opaque, uint8_t *avio_buf, int buf_size) {
                 if (ps->dec_ctx) avcodec_flush_buffers(ps->dec_ctx);
 
                 // Has the VM now left the menus and entered an actual episode/title (VTS Title domain)?
-                if (ps->jumped_to_menu && dvdnav_is_domain_vts(ps->dvdnav))
+                if (ps->jumped_to_menu && dvdnav_is_domain_vts(ps->dvdnav)) {
 
                     dvdnav_current_title_info(ps->dvdnav, &ps->title, &ps->part);
 
