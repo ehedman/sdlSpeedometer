@@ -3122,18 +3122,27 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
-        if (media_is_iso() && g_current_job != NULL && g_current_job->ps.v_ctx != NULL)
+        if (media_is_iso() && g_current_job != NULL && SDL_AtomicGet(&g_current_job->ps.is_in_menu))
         {
+            int rval = do_dvd_menu(sdlApp->renderer, g_current_job, w, h);
+            if (!rval) {
+                command_push(CMD_PLAY);
+                g_current_job->ps.run = 1;
+            }
+            SDL_AtomicSet(&g_current_job->ps.is_in_menu, 0);
+        }
 
+        if (media_is_iso() && g_current_job != NULL && g_current_job->ps.v_ctx != NULL
+             && !SDL_AtomicGet(&g_current_job->ps.is_in_menu))
+        {
             // Create the texture as soon as the decoder has opened the video stream
             if (dvd_texture == NULL && g_current_job->ps.v_ctx != NULL &&
                 g_current_job->ps.v_ctx->width > 0 && g_current_job->ps.v_ctx->height > 0)
             {
                 dvd_texture = SDL_CreateTexture(sdlApp->renderer, SDL_PIXELFORMAT_YV12,
                     SDL_TEXTUREACCESS_STREAMING, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
-                    apause = 1; // Await CMD_PLAY
+                if (!media_is_iso()) apause = 1; // Await CMD_PLAY
                 g_current_job->ps.first_frame_drawn = 0;
-
             }
 
             if (dvd_texture != NULL)

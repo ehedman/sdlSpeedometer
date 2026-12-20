@@ -94,6 +94,445 @@ void doVaClean(sdl2_app *sdlApp)
     sdlApp->conf->playlist.search = search;
 }
 
+
+static void render_video_frame(PlayerState_menu *ps, AVFrame *f) {
+    if (!f || f->width <= 0 || f->height <= 0) return;
+
+    if (!ps->texture || ps->tex_w != f->width || ps->tex_h != f->height) {
+        if (ps->texture) SDL_DestroyTexture(ps->texture);
+
+        ps->tex_w = f->width;
+        ps->tex_h = f->height;
+        ps->dvd_w = f->width;
+        ps->dvd_h = f->height;
+
+        ps->texture = SDL_CreateTexture(ps->renderer, SDL_PIXELFORMAT_IYUV,
+                                        SDL_TEXTUREACCESS_STREAMING, ps->tex_w, ps->tex_h);
+        if (ps->texture  == NULL) {
+            if (ps->debug) printf("Failed to crete texture: %s\n", SDL_GetError());
+            return;
+        }
+
+        float target_aspect = 16.0f / 9.0f;
+        int draw_h = ps->win_h;
+        int draw_w = (int)(draw_h * target_aspect);
+        if (draw_w > ps->win_w) {
+            draw_w = ps->win_w;
+            draw_h = (int)(draw_w / target_aspect);
+        }
+        ps->dst_rect.w = draw_w;
+        ps->dst_rect.h = draw_h;
+        ps->dst_rect.x = (ps->win_w - draw_w) / 2;
+        ps->dst_rect.y = (ps->win_h - draw_h) / 2;
+    }
+
+    SDL_UpdateYUVTexture(ps->texture, NULL,
+                         f->data[0], f->linesize[0],
+                         f->data[1], f->linesize[1],
+                         f->data[2], f->linesize[2]);
+
+    SDL_RenderClear(ps->renderer);
+    SDL_RenderCopy(ps->renderer, ps->texture, NULL, &ps->dst_rect);
+    SDL_RenderPresent(ps->renderer);
+    SDL_PumpEvents();
+}
+
+static int map_touch_to_dvd(PlayerState_menu *ps, float tx, float ty, int *out_x, int *out_y) {
+    int sx = (int)(tx * ps->win_w);
+    int sy = (int)(ty * ps->win_h);
+
+    if (sx < ps->dst_rect.x || sx >= ps->dst_rect.x + ps->dst_rect.w ||
+        sy < ps->dst_rect.y || sy >= ps->dst_rect.y + ps->dst_rect.h) {
+        return 0;
+    }
+
+    float rx = (float)(sx - ps->dst_rect.x) / (float)ps->dst_rect.w;
+    float ry = (float)(sy - ps->dst_rect.y) / (float)ps->dst_rect.h;
+    *out_x = (int)(rx * ps->dvd_w);
+    *out_y = (int)(ry * ps->dvd_h);
+
+    return 1;
+}
+
+static void poll_sdl_events(PlayerState_menu *ps) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+
+        if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
+            ps->quit = 1;
+        } else if (e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN) {
+
+            double e_x = 0.0f;
+            double e_y = 0.0f;
+
+            if (e.type == SDL_FINGERDOWN) {
+                e_x = e.tfinger.x;
+                e_y = e.tfinger.y;
+            } else if (e.type == SDL_MOUSEBUTTONDOWN) {
+                e_x = (double)e.button.x / (double)ps->win_w;
+                e_y = (double)e.button.y / (double)ps->win_h;
+            }
+
+
+            int dvd_x = 0, dvd_y = 0;
+            if (map_touch_to_dvd(ps, e_x, e_y, &dvd_x, &dvd_y)) {
+                pci_t *pci = dvdnav_get_current_nav_pci(ps->dvdnav);
+
+                if (pci && pci->hli.hl_gi.btn_ns > 0) {
+                    if (dvdnav_mouse_select(ps->dvdnav, pci, dvd_x, dvd_y) == DVDNAV_STATUS_OK) {
+                        if (ps->debug) printf("Touch hit the menu button near the DVD (%d, %d)\n", dvd_x, dvd_y);
+                        dvdnav_mouse_activate(ps->dvdnav, pci, dvd_x, dvd_y);
+                        if (ps->in_still_frame) {
+                            dvdnav_still_skip(ps->dvdnav);
+                            ps->in_still_frame = 0;
+                        }
+                    }
+                } else {
+                    if (ps->debug) printf("Touch -> Jumps to DVD Title/Root Menu\n");
+                    if (ps->in_still_frame) {
+                        dvdnav_still_skip(ps->dvdnav);
+                        ps->in_still_frame = 0;
+                    }
+                    if (dvdnav_menu_call(ps->dvdnav, DVD_MENU_Title) != DVDNAV_STATUS_OK) {
+                        dvdnav_menu_call(ps->dvdnav, DVD_MENU_Root);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static int dvd_read_packet(void *opaque, uint8_t *avio_buf, int buf_size) {
+    PlayerState_menu *ps = (PlayerState_menu *)opaque;
+    uint8_t sector[DVD_VIDEO_LB_LEN];
+
+    while (!ps->quit) {
+        poll_sdl_events(ps);
+
+        // Return EOF immediately for still images so that FFmpeg does not block
+        if (ps->in_still_frame) {
+            return AVERROR_EOF;
+        }
+
+        int event = 0, len = 0;
+        if (dvdnav_get_next_block(ps->dvdnav, sector, &event, &len) != DVDNAV_STATUS_OK) {
+            return AVERROR_EOF;
+        }
+
+        switch (event) {
+            case DVDNAV_BLOCK_OK:
+                if (!ps->jumped_to_menu) {
+                    ps->jumped_to_menu = 1;
+                    pci_t *pci = dvdnav_get_current_nav_pci(ps->dvdnav);
+                    if (!pci || pci->hli.hl_gi.btn_ns == 0) {
+                        if (ps->debug) printf("DVDNAV: Jumps directly to Title/Root Menu!\n");
+                        if (dvdnav_menu_call(ps->dvdnav, DVD_MENU_Title) != DVDNAV_STATUS_OK) {
+                            dvdnav_menu_call(ps->dvdnav, DVD_MENU_Root);
+                        }
+                        break;
+                    }
+                }
+                if (len > buf_size) len = buf_size;
+                memcpy(avio_buf, sector, len);
+                return len;
+
+            case DVDNAV_STILL_FRAME: {
+                dvdnav_still_event_t *still = (dvdnav_still_event_t *)sector;
+                if (ps->debug) printf("DVDNAV: Still frame (length=%d)\n", still->length);
+                if (still->length == 0xFF) {
+                    ps->in_still_frame = 1;
+                    if (buf_size >= 20) {
+                        memset(avio_buf, 0, 20);
+                        avio_buf[0]  = 0x00; avio_buf[1]  = 0x00;
+                        avio_buf[2]  = 0x01; avio_buf[3]  = 0xBA;
+                        avio_buf[4]  = 0x44;
+                        avio_buf[13] = 0xF8;
+                        avio_buf[14] = 0x00; avio_buf[15] = 0x00;
+                        avio_buf[16] = 0x01; avio_buf[17] = 0xB9;
+                        return 20;
+                    }
+                } else {
+                    dvdnav_still_skip(ps->dvdnav);
+                }
+                break;
+            }
+
+            case DVDNAV_WAIT:
+                if (ps->debug) printf("DVDNAV: Wait -> skip\n");
+                dvdnav_wait_skip(ps->dvdnav);
+                break;
+
+            case DVDNAV_HIGHLIGHT: {
+                dvdnav_highlight_event_t *hl = (dvdnav_highlight_event_t *)sector;
+                if (ps->debug) printf("DVDNAV: Menu active! Button %d selected (area: %d,%d -> %d,%d)\n", \
+                    hl->buttonN, hl->sx, hl->sy, hl->ex, hl->ey);
+                break;
+            }
+
+            case DVDNAV_HOP_CHANNEL:
+            case DVDNAV_CELL_CHANGE:
+            case DVDNAV_VTS_CHANGE:
+                if (ps->dec_ctx) avcodec_flush_buffers(ps->dec_ctx);
+
+                // Has the VM now left the menus and entered an actual episode/title (VTS Title domain)?
+                if (ps->jumped_to_menu && dvdnav_is_domain_vts(ps->dvdnav))
+
+                    dvdnav_current_title_info(ps->dvdnav, &ps->title, &ps->part);
+
+                    ps->title_selected = 1;
+                    return AVERROR_EOF; // Abort av_read_frame() immediately so that the menu loop terminates!
+                }
+                break;
+
+            case DVDNAV_STOP:
+                if (ps->debug) printf("DVDNAV: Stop\n");
+                ps->quit = 1;
+                return AVERROR_EOF;
+
+            default:
+                break;
+        }
+    }
+    return AVERROR_EOF;
+}
+
+// Silent DVD Log
+static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
+                              const char *fmt, va_list args)
+{
+    (void)priv;
+    (void)level;
+    (void)fmt;
+    (void)args;
+}
+
+int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
+{
+    int rval = 1;
+
+    char filename[PATH_MAX];
+    snprintf(filename, sizeof(filename), "%s%s", job->filepath, job->filename);
+
+    AVPacket *pkt = NULL;
+    AVIOContext *avio_ctx  = NULL;
+    uint8_t *avio_buf = NULL;
+
+    static PlayerState_menu ps;
+
+    memset(&ps, 0 , sizeof(ps));
+
+    ps.debug = 0;
+
+    ps.renderer = renderer;
+    ps.win_w = win_w;
+    ps.win_h = win_h;
+
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderPresent(renderer);
+    SDL_PumpEvents();
+
+    dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
+
+    if(!dvdnav_open2(&ps.dvdnav, NULL,  &log_cb, filename)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV");
+        goto clean;
+    }
+
+    dvdnav_set_region_mask(ps.dvdnav, 0xFF);
+    dvdnav_menu_language_select(ps.dvdnav, "sv");   // FIXA från ENV
+
+    const int avio_buf_size = DVD_VIDEO_LB_LEN * 16;
+    avio_buf = (uint8_t *)av_malloc(avio_buf_size);
+    avio_ctx = avio_alloc_context(avio_buf, avio_buf_size, 0, &ps, dvd_read_packet, NULL, NULL);
+
+    AVFormatContext *fmt_ctx = avformat_alloc_context();
+    fmt_ctx->pb = avio_ctx;
+    fmt_ctx->probesize = 256 * 1024;
+    fmt_ctx->max_analyze_duration = 250000;
+
+    if (avformat_open_input(&fmt_ctx, NULL, NULL, NULL) < 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open avformat_open_input");
+        goto clean;
+    }
+    avformat_find_stream_info(fmt_ctx, NULL);
+
+    int video_stream_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    if (video_stream_idx < 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Did not find any video stream in the ISO file");
+        goto clean;
+    }
+
+    AVCodecParameters *codecpar = fmt_ctx->streams[video_stream_idx]->codecpar;
+    const AVCodec *codec = avcodec_find_decoder(codecpar->codec_id);
+    ps.dec_ctx = avcodec_alloc_context3(codec);
+    if (!ps.dec_ctx) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to avcodec_alloc_context3");
+        goto clean;
+    }
+    avcodec_parameters_to_context(ps.dec_ctx, codecpar);
+    avcodec_open2(ps.dec_ctx, codec, NULL);
+
+    ps.frame = av_frame_alloc();
+
+    if (!ps.frame) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to av_frame_alloc");
+        goto clean;
+    }
+    pkt = av_packet_alloc();
+    if (!pkt) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to av_packet_alloc");
+        goto clean;
+    }
+
+    if (ps.in_still_frame) {
+        while (av_read_frame(fmt_ctx, pkt) >= 0) {
+            if (fmt_ctx->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+                if (avcodec_send_packet(ps.dec_ctx, pkt) == 0) {
+                    while (avcodec_receive_frame(ps.dec_ctx, ps.frame) == 0) {
+                        render_video_frame(&ps, ps.frame);
+                    }
+                }
+            }
+            av_packet_unref(pkt);
+            if (ps.texture) break;
+        }
+        avcodec_send_packet(ps.dec_ctx, NULL);
+        while (avcodec_receive_frame(ps.dec_ctx, ps.frame) == 0) {
+            render_video_frame(&ps, ps.frame);
+        }
+        avcodec_flush_buffers(ps.dec_ctx);
+    }
+
+    const AVCodec *new_codec = NULL;
+
+    int current_video_stream = video_stream_idx;
+
+     while (!ps.quit && !ps.title_selected) {
+        if (ps.in_still_frame) {
+            poll_sdl_events(&ps);
+            if (!ps.in_still_frame && fmt_ctx->pb) {
+                fmt_ctx->pb->eof_reached = 0;
+                fmt_ctx->pb->error = 0;
+            }
+            if (ps.texture) {
+                SDL_RenderClear(renderer);
+                SDL_RenderCopy(renderer, ps.texture, NULL, &ps.dst_rect);
+                SDL_RenderPresent(renderer);
+            }
+            SDL_Delay(20);
+            continue;
+        }
+
+        int ret = av_read_frame(fmt_ctx, pkt);
+        if (ret < 0) {
+            if (ps.in_still_frame) continue;
+            break;
+        }
+
+        AVStream *st = fmt_ctx->streams[pkt->stream_index];
+        if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            if (pkt->stream_index != current_video_stream) {
+                current_video_stream = pkt->stream_index;
+                avcodec_free_context(&ps.dec_ctx);
+                ps.dec_ctx = NULL;
+                new_codec = avcodec_find_decoder(st->codecpar->codec_id);
+                if (!new_codec) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to avcodec_find_decoder");
+                    goto clean;
+                }
+
+                ps.dec_ctx = avcodec_alloc_context3(new_codec);
+                if (!ps.dec_ctx) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to avcodec_alloc_context3");
+                    goto clean;
+                }
+
+                avcodec_parameters_to_context(ps.dec_ctx, st->codecpar);
+                avcodec_open2(ps.dec_ctx, new_codec, NULL);
+            }
+
+            if (avcodec_send_packet(ps.dec_ctx, pkt) == 0) {
+                while (avcodec_receive_frame(ps.dec_ctx, ps.frame) == 0) {
+                    render_video_frame(&ps, ps.frame);
+                }
+                if (ps.in_still_frame) {
+                    avcodec_send_packet(ps.dec_ctx, NULL);
+                    while (avcodec_receive_frame(ps.dec_ctx, ps.frame) == 0) {
+                        render_video_frame(&ps, ps.frame);
+                    }
+                    avcodec_flush_buffers(ps.dec_ctx);
+                }
+            }
+        }
+        av_packet_unref(pkt);
+        poll_sdl_events(&ps);
+    }
+
+    if (ps.debug) printf("DVDNAV: Episode selected! Title %d, Chapter %d -> Handing over to the player!\n", ps.title, ps.part);
+
+    uint64_t duration = 0;
+    int angle = 1;
+
+    // Retrieve the duration of each chapter in 90 kHz ticks and build the array of seconds for the selected title.
+    job->ps.dvd_ctx.nav = ps.dvdnav;
+
+    int count = dvdnav_describe_title_chapters(job->ps.dvd_ctx.nav, ps.title, &job->ps.times, &duration);
+    if (count > 0 && job->ps.times != NULL) {
+        job->ps.dvd_ctx.total_chapters = (count < MAX_CHAPTERS) ? count : MAX_CHAPTERS;
+        uint64_t acc_ticks = 0;
+      for (int i = 0; i < job->ps.dvd_ctx.total_chapters; i++) {
+            job->ps.dvd_ctx.chapter_times[i] = (int)(acc_ticks / KHZ90);
+            acc_ticks += job->ps.times[i];
+        }
+        job->ps.dvd_ctx.total_duration_sec = (int)(duration / KHZ90);
+    } else {
+        dvdnav_get_number_of_parts(job->ps.dvd_ctx.nav, ps.title, &job->ps.dvd_ctx.total_chapters);
+    }
+
+    dvdnav_angle_change(job->ps.dvd_ctx.nav, angle);
+    job->ps.dvd_ctx.current_title = ps.title;
+    job->ps.dvd_ctx.current_chapter = ps.part;
+
+    rval = 0;
+
+clean:
+    /*
+     * Close everything and let
+     * the player pick up job->ps data.
+     */
+
+    if (rval) {
+        job->ps.init_failed = 1;
+    }
+
+    if (ps.dec_ctx)
+        avcodec_free_context(&ps.dec_ctx);
+
+    dvdnav_close(ps.dvdnav);
+
+    if (ps.texture)
+        SDL_DestroyTexture(ps.texture);
+
+    if (pkt)
+        av_packet_free(&pkt);
+
+    if (ps.frame)
+        av_frame_free(&ps.frame);
+
+    avformat_close_input(&fmt_ctx);
+
+    if (avio_ctx) {
+        av_freep(&avio_ctx->buffer);
+        avio_context_free(&avio_ctx);
+    }
+
+    if (ps.debug) printf("LEAVE DVD MENU %d\n", rval);
+
+    return rval;
+
+}
+
 // Plotting aid in doEnvironment()
 float auto_scale(float maxDepth)
 {

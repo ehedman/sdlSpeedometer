@@ -77,13 +77,13 @@ typedef struct {
     int a_windex;
     int a_avail;                // Number of bytes ready for playback
     int is_open;
+    SDL_atomic_t is_in_menu;
     Uint64 last_cb_ticks;       // Timestamp of when audio_callback last retrieved audio
 
     char title[80];
     char duration[80];
 
     int last_tracked_chapter;
-    Uint64 chapter_base_clock;
 
     double video_start_pts;
     int has_video_start;
@@ -98,6 +98,7 @@ typedef struct {
     // Steering flags and time position
     volatile int run;
     volatile int paused;
+    volatile int init_failed;
     volatile int seek_req;
     volatile int seek_direction;
     volatile int seek_time_req;         // Set to 1 to seek to seek_target_sec
@@ -111,5 +112,27 @@ typedef struct {
     double video_pts_offset;
 
 } PlayerState;
+
+typedef struct {
+    dvdnav_t *dvdnav;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    AVCodecContext *dec_ctx;
+    AVFrame *frame;
+    int tex_w;
+    int tex_h;
+    int dvd_w;
+    int dvd_h;
+    SDL_Rect dst_rect;
+    int win_w;
+    int win_h;
+    int in_still_frame;
+    int jumped_to_menu;
+    int title_selected;
+    int title;
+    int part;
+    int quit;
+    int debug;
+} PlayerState_menu;
 
 #endif

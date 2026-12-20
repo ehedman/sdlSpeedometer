@@ -228,5 +228,6 @@ extern double get_dvd_audio_clock(DecoderJob *job);
 extern PlayerState *g_dvd_audio;
 extern void nav_set_angle(DvdNavCtx *ctx, int angle);
 extern int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle);
+extern int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *g_current_job, int w, int h);
 
 #endif /* FPLAYSPEEDOMETER_H */

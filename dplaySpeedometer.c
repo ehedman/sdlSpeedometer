@@ -102,6 +102,15 @@ static void dvd_cleanup(DecoderJob *job)
     }
 
     /*
+     * The playlist is still active ready for the next entry (if any)
+     * so we have to clean it here.
+     */
+    memset(job->playlist->album, 0, sizeof(job->playlist->album));
+    memset(job->playlist->duration, 0, sizeof(job->playlist->duration));
+    memset(job->playlist->ticks, 0, sizeof(job->playlist->ticks));
+    job->playlist->num_ticks = 0;
+
+    /*
      * These synchronization objects are created by dvd_init().
      * They may only be destroyed after all DVD worker/consumer users stop.
      *
@@ -266,18 +275,27 @@ static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
 // Public function
 int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
 {
-
-    memset(&job->ps.dvd_ctx, 0, sizeof(DvdNavCtx));
-
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
-    if(!dvdnav_open2(&job->ps.dvd_ctx.nav, NULL,  &log_cb, filename)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV-1");
+    if(!dvdnav_open2(&job->ps.dvd_ctx.nav, NULL, &log_cb,  filename)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV");
         return -1;
     }
 
     dvdnav_set_readahead_flag(job->ps.dvd_ctx.nav, 1);
     dvdnav_set_PGC_positioning_flag(job->ps.dvd_ctx.nav, 1);
+
+    if (!job->ps.init_failed) { // DVD Menu system failed.
+        if (dvdnav_title_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title) != DVDNAV_STATUS_OK) {
+            dvdnav_close(job->ps.dvd_ctx.nav);
+            job->ps.dvd_ctx.nav = NULL;
+            return -1;
+        }
+
+        dvdnav_part_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title, job->ps.dvd_ctx.current_chapter);
+
+        return 0;
+    }
 
     // If title <= 0 (or if we want to find the main movie): locate the title with the longest runtime
     int num_titles = 0;
@@ -291,7 +309,7 @@ int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
 
         uint64_t *t_times = NULL;
 
-        /*int t_chapters = */ dvdnav_describe_title_chapters(job->ps.dvd_ctx.nav, t, &t_times, &t_dur);
+        /*int t_chapters = */dvdnav_describe_title_chapters(job->ps.dvd_ctx.nav, t, &t_times, &t_dur);
         if (t_times) free(t_times);
 
         //printf("Scanning Title %d: %d chapter, %d sec\n", t, t_chapters, (int)(t_dur / KHZ90));
@@ -604,7 +622,6 @@ static int dvd_init(DecoderJob *job)
     ps->video_start_pts = 0.0;
     ps->has_video_start = 0;
     ps->last_tracked_chapter = 0;
-    ps->chapter_base_clock = 0;
 
     /*
      * The application-wide audio device is not opened here. The global
@@ -632,6 +649,7 @@ static void nav_seek_seconds(DvdNavCtx *ctx, int target_sec)
     }
 
     uint64_t target_pts = (uint64_t)target_sec * KHZ90;
+
     dvdnav_time_search(ctx->nav, target_pts);
 }
 
@@ -743,6 +761,11 @@ int dvd_decode_thread(DecoderJob *job)
     job->playlist->tick_indx = 0;
     Uint64 last_time_check = 0;
 
+    int64_t pts_time = dvdnav_get_current_time(job->ps.dvd_ctx.nav);
+    if (pts_time > 0) { // Set current time for this initial chapter
+        job->ps.current_pos_sec = pts_time / KHZ90;
+    }
+
     while (job->ps.run)
     {
         /* Update current playback position approximately once per second. */
@@ -761,6 +784,9 @@ int dvd_decode_thread(DecoderJob *job)
 
             nav_seek_seconds(&job->ps.dvd_ctx, target_sec);
             avio_flush(job->ps.avio_ctx);
+            job->ps.avio_ctx->eof_reached = 0;
+            job->ps.avio_ctx->error = 0;
+            avformat_flush(job->ps.fmt_ctx);
             avformat_flush(job->ps.fmt_ctx);
             avcodec_flush_buffers(job->ps.v_ctx);
             if (job->ps.a_ctx) {
@@ -784,7 +810,6 @@ int dvd_decode_thread(DecoderJob *job)
             job->ps.video_sync_offset = 0.0;
             job->ps.video_start_pts = 0.0;
             job->ps.has_video_start = 0;
-            job->ps.chapter_base_clock = 0.0;
             job->ps.last_tracked_chapter = job->ps.dvd_ctx.current_chapter;
             SDL_UnlockMutex(job->ps.audio_mutex);
             job->ps.current_pos_sec = target_sec;
@@ -834,7 +859,7 @@ int dvd_decode_thread(DecoderJob *job)
                 job->ps.seek_time_req = 1;
             }
 
-            if (debug && f_tick_indx >=0) printf("SEEK TO %0.f CHAPTER=%d\n", job->ps.seek_target_sec, job->playlist->tick_indx);
+            if (debug && f_tick_indx >=0) printf("SEEK TO %0.f TICK=%d\n", job->ps.seek_target_sec, job->playlist->tick_indx);
         }
 
         /* Handle camera angle change. */

@@ -1542,23 +1542,28 @@ static int decoder_thread(void *arg)
     size_t len = strlen(job->filename);
     if (len >= 4 && strcasecmp(job->filename + len - 4, ".iso") == 0)
     {
-        memset(&job->ps, 0, sizeof(PlayerState));
-        job->ps.v_idx = -1;
-        job->ps.a_idx = -1;
         char buf[PATH_MAX];
 
+        memset(&job->ps, 0, sizeof(PlayerState));
+        memset(&job->ps.dvd_ctx, 0, sizeof(DvdNavCtx));
+
+        audio.is_iso = job->is_iso = 1;
+        SDL_AtomicSet(&job->ps.is_in_menu, 1);
+
+        while(SDL_AtomicGet(&job->ps.is_in_menu))
+            SDL_Delay(1000);
+
         snprintf(buf, sizeof(buf), "%s%s", job->filepath, job->filename);
+
         if (init_dvd_nav(job, buf, 0, 1) < 0) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvdnav): Could bot open %s", buf); 
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvdnav): Could bot open %s", buf);
             goto cleanup;
         } else { 
             SDL_LockMutex(g_job_mutex);
             g_current_job = job;
             SDL_UnlockMutex(g_job_mutex);       
-            audio.is_iso = job->is_iso = 1;
             dvd_decode_thread(job);
-            job->ps.run = audio.is_iso = job->is_iso = 0;
-            audio.cur_pos_sec = 0;
+            SDL_AtomicSet(&job->ps.is_in_menu, 0);
             goto cleanup;
         }
     }
@@ -1933,6 +1938,7 @@ cleanup:
 
     audio.is_video = 0;
     audio.is_iso = 0;
+    audio.cur_pos_sec = 0;
 
     g_fmt_ctx = NULL;
 
