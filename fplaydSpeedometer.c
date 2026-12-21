@@ -821,6 +821,7 @@ int scandirs(Playlist *plist)
                 && strcasecmp(p, "mkv")     != 0
                 && strcasecmp(p, "wma")     != 0
                 && strcasecmp(p, "flac")    != 0
+                && strcasecmp(p, "m2ts")    != 0
                 && strcmp(p,     "mp3")     != 0)
                 {
                     continue;   // Ignore other file types completely
@@ -1556,7 +1557,7 @@ static int decoder_thread(void *arg)
         snprintf(buf, sizeof(buf), "%s%s", job->filepath, job->filename);
 
         if (init_dvd_nav(job, buf, 0, 1) < 0) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvdnav): Could bot open %s", buf);
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) main decoder_thread: Could bot open %s", buf);
             goto cleanup;
         } else { 
             SDL_LockMutex(g_job_mutex);
@@ -1680,7 +1681,10 @@ static int decoder_thread(void *arg)
             if (!vdecoder)
                  goto cleanup;
 
+
+
             vcodec = avcodec_alloc_context3(vdecoder);
+            vcodec->thread_count = 4;
 
             if (!vcodec)
                  goto cleanup;

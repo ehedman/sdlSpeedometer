@@ -315,6 +315,7 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
 
     AVPacket *pkt = NULL;
     AVIOContext *avio_ctx  = NULL;
+    AVFormatContext *fmt_ctx = NULL;
     uint8_t *avio_buf = NULL;
 
     static PlayerState_menu ps;
@@ -335,7 +336,7 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
     if(!dvdnav_open2(&ps.dvdnav, NULL,  &log_cb, filename)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to open DVD NAV %s", filename);
         goto clean;
     }
 
@@ -346,20 +347,20 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
     avio_buf = (uint8_t *)av_malloc(avio_buf_size);
     avio_ctx = avio_alloc_context(avio_buf, avio_buf_size, 0, &ps, dvd_read_packet, NULL, NULL);
 
-    AVFormatContext *fmt_ctx = avformat_alloc_context();
+    fmt_ctx = avformat_alloc_context();
     fmt_ctx->pb = avio_ctx;
     fmt_ctx->probesize = 256 * 1024;
     fmt_ctx->max_analyze_duration = 250000;
 
     if (avformat_open_input(&fmt_ctx, NULL, NULL, NULL) < 0) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open avformat_open_input");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to open avformat_open_input");
         goto clean;
     }
     avformat_find_stream_info(fmt_ctx, NULL);
 
     int video_stream_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (video_stream_idx < 0) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Did not find any video stream in the ISO file");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Did not find any video stream in the ISO file");
         goto clean;
     }
 
@@ -367,7 +368,7 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
     const AVCodec *codec = avcodec_find_decoder(codecpar->codec_id);
     ps.dec_ctx = avcodec_alloc_context3(codec);
     if (!ps.dec_ctx) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to avcodec_alloc_context3");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to avcodec_alloc_context3");
         goto clean;
     }
     avcodec_parameters_to_context(ps.dec_ctx, codecpar);
@@ -376,12 +377,12 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
     ps.frame = av_frame_alloc();
 
     if (!ps.frame) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to av_frame_alloc");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to av_frame_alloc");
         goto clean;
     }
     pkt = av_packet_alloc();
     if (!pkt) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to av_packet_alloc");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to av_packet_alloc");
         goto clean;
     }
 
@@ -438,13 +439,13 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
                 ps.dec_ctx = NULL;
                 new_codec = avcodec_find_decoder(st->codecpar->codec_id);
                 if (!new_codec) {
-                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to avcodec_find_decoder");
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to avcodec_find_decoder");
                     goto clean;
                 }
 
                 ps.dec_ctx = avcodec_alloc_context3(new_codec);
                 if (!ps.dec_ctx) {
-                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to avcodec_alloc_context3");
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to avcodec_alloc_context3");
                     goto clean;
                 }
 
@@ -509,7 +510,8 @@ clean:
     if (ps.dec_ctx)
         avcodec_free_context(&ps.dec_ctx);
 
-    dvdnav_close(ps.dvdnav);
+    if (ps.dvdnav)
+        dvdnav_close(ps.dvdnav);
 
     if (ps.texture)
         SDL_DestroyTexture(ps.texture);
@@ -520,7 +522,8 @@ clean:
     if (ps.frame)
         av_frame_free(&ps.frame);
 
-    avformat_close_input(&fmt_ctx);
+    if (fmt_ctx)
+        avformat_close_input(&fmt_ctx);
 
     if (avio_ctx) {
         av_freep(&avio_ctx->buffer);
@@ -1083,6 +1086,7 @@ static int is_audio_file(const char *name)
            has_extension(name, ".mkv")  ||
            has_extension(name, ".wma")  ||
            has_extension(name, ".iso")  ||
+           has_extension(name, ".m2ts") ||
            has_extension(name, ".VOB")  ||
            has_extension(name, ".wav");
 }

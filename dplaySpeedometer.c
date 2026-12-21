@@ -278,7 +278,7 @@ int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
     if(!dvdnav_open2(&job->ps.dvd_ctx.nav, NULL, &log_cb,  filename)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD NAV: Failed to open %s", filename);
         return -1;
     }
 
@@ -320,7 +320,7 @@ int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
         }
     }
 
-    SDL_Log("doMedia: DVD: Automatically selected title %d (longest playing time)\n", best_title);
+    SDL_Log("(doMedia) DVD: Automatically selected title %d (longest playing time)\n", best_title);
 
     if (dvdnav_title_play(job->ps.dvd_ctx.nav, best_title) != DVDNAV_STATUS_OK) {
         dvdnav_close(job->ps.dvd_ctx.nav);
@@ -364,14 +364,14 @@ static int dvd_init(DecoderJob *job)
         ps->sws_ctx || ps->swr_ctx || ps->audio_mutex ||
         ps->v_mutex || ps->v_cond) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): PlayerState still owns DVD resources");
+                     "(doMedia) dvd_init: PlayerState still owns DVD resources");
         return 1;
     }
 
     for (int i = 0; i < VIDEO_QUEUE_SIZE; i++) {
         if (ps->v_queue[i].yuv_frame) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): video queue is not empty");
+                         "(doMedia) dvd_init: video queue is not empty");
             return 1;
         }
         ps->v_queue[i].pts = 0.0;
@@ -399,20 +399,20 @@ static int dvd_init(DecoderJob *job)
 
     if (snprintf(dvd_path, sizeof(dvd_path), "%s%s", job->filepath, job->filename) >= (int)sizeof(dvd_path))
     {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(dvd_init): DVD path is too long");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: DVD path is too long");
         return 1;
     }
 
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
     if(!dvdnav_open2(&dvd, NULL,  &log_cb, dvd_path)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed to open DVD NAV-2");
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: Failed to open DVD NAV");
         return 1;
     } else {
         if (dvdnav_get_title_string(dvd, &disc_name) == DVDNAV_STATUS_OK && disc_name != NULL) {
             snprintf(ps->title, sizeof(ps->title), "DVD Title:      %s", disc_name);
         } else {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD: Failed obtain DVD Title");
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: Failed obtain DVD Title");
             memset(ps->title, 0, sizeof(ps->title));
         }
 
@@ -434,7 +434,7 @@ static int dvd_init(DecoderJob *job)
 
     if (!ps->audio_mutex || !ps->v_mutex || !ps->v_cond) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not create SDL synchronization objects");
+                     "(doMedia) dvd_init: could not create SDL synchronization objects");
         return 1;
     }
 
@@ -442,7 +442,7 @@ static int dvd_init(DecoderJob *job)
         ps->v_queue[i].yuv_frame = av_frame_alloc();
         if (!ps->v_queue[i].yuv_frame) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not allocate video queue frame");
+                         "(doMedia) dvd_init: Could not allocate video queue frame");
             return 1;
         }
     }
@@ -453,7 +453,7 @@ static int dvd_init(DecoderJob *job)
 
     if (!avio_buf) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not allocate AVIO buffer");
+                     "(doMedia) dvd_init: Could not allocate AVIO buffer");
         return 1;
     }
 
@@ -471,14 +471,14 @@ static int dvd_init(DecoderJob *job)
         /* avio_alloc_context() did not take ownership on failure. */
         av_freep(&avio_buf);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not allocate AVIO context");
+                     "(doMedia) dvd_init: Could not allocate AVIO context");
         return 1;
     }
 
     ps->fmt_ctx = avformat_alloc_context();
     if (!ps->fmt_ctx) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not allocate format context");
+                     "(doMedia) dvd_init: Could not allocate format context");
         return 1;
     }
 
@@ -487,13 +487,13 @@ static int dvd_init(DecoderJob *job)
 
     if (avformat_open_input(&ps->fmt_ctx, NULL, NULL, NULL) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): FFmpeg could not read the DVD stream");
+                     "(doMedia) dvd_init: FFmpeg could not read the DVD stream");
         return 1;
     }
 
     if (avformat_find_stream_info(ps->fmt_ctx, NULL) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not read DVD stream information");
+                     "(doMedia) dvd_init: Could not read DVD stream information");
         return 1;
     }
 
@@ -509,21 +509,21 @@ static int dvd_init(DecoderJob *job)
     /* This player path requires a video stream. */
     if (ps->v_idx < 0 || !v_codec) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): no usable DVD video stream");
+                     "(doMedia) dvd_init: No usable DVD video stream");
         return 1;
     }
 
     ps->v_ctx = avcodec_alloc_context3(v_codec);
     if (!ps->v_ctx) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not allocate video codec context");
+                     "(doMedia) dvd_init: Could not allocate video codec context");
         return 1;
     }
 
     if (avcodec_parameters_to_context(
             ps->v_ctx, ps->fmt_ctx->streams[ps->v_idx]->codecpar) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not copy video codec parameters");
+                     "(doMedia) dvd_init: Could not copy video codec parameters");
         return 1;
     }
 
@@ -531,7 +531,7 @@ static int dvd_init(DecoderJob *job)
 
     if (avcodec_open2(ps->v_ctx, v_codec, NULL) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "doMedia(dvd_init): could not open video decoder");
+                     "(doMedia) dvd_init: Could not open video decoder");
         return 1;
     }
 
@@ -540,20 +540,22 @@ static int dvd_init(DecoderJob *job)
         ps->a_ctx = avcodec_alloc_context3(a_codec);
         if (!ps->a_ctx) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not allocate audio codec context");
+                         "(doMedia) dvd_init: Could not allocate audio codec context");
             return 1;
         }
+
+
 
         if (avcodec_parameters_to_context(
                 ps->a_ctx, ps->fmt_ctx->streams[ps->a_idx]->codecpar) < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not copy audio codec parameters");
+                         "(doMedia) dvd_init: Could not copy audio codec parameters");
             return 1;
         }
 
         if (avcodec_open2(ps->a_ctx, a_codec, NULL) < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not open audio decoder");
+                         "(doMedia) dvd_init: Could not open audio decoder");
             return 1;
         }
 
@@ -570,13 +572,13 @@ static int dvd_init(DecoderJob *job)
                 0,
                 NULL) < 0 || !ps->swr_ctx) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not allocate audio resampler");
+                         "(doMedia) dvd_init: Could not allocate audio resampler");
             return 1;
         }
 
         if (swr_init(ps->swr_ctx) < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not initialize audio resampler");
+                         "(doMedia) dvd_init: Could not initialize audio resampler");
             return 1;
         }
     }
@@ -597,7 +599,7 @@ static int dvd_init(DecoderJob *job)
 
         if (!ps->sws_ctx) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "doMedia(dvd_init): could not create video scaler");
+                         "(doMedia) dvd_init: Could not create video scaler");
             return 1;
         }
     }
@@ -702,7 +704,7 @@ int dvd_decode_thread(DecoderJob *job)
 
     if (!pkt || !frame) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "dvd_decode_thread: could not allocate packet/frame");
+                     "(doMedia) dvd_decode_thread: could not allocate packet/frame");
         thread_result = -1;
         goto cleanup;
     }
@@ -949,7 +951,7 @@ int dvd_decode_thread(DecoderJob *job)
                     av_fast_malloc(&job->ps.dvd_ctx.out_buf, &job->ps.dvd_ctx.out_buf_size, (size_t)req_bytes);
                     if (!job->ps.dvd_ctx.out_buf) {
                         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                                     "dvd_decode_thread: audio buffer allocation failed");
+                                     "(doMedia) dvd_decode_thread: audio buffer allocation failed");
                         av_frame_unref(frame);
                         continue;
                     }
