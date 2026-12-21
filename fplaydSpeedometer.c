@@ -30,71 +30,6 @@
 #include "sdlSpeedometer.h"
 #include "fplaydSpeedometer.h"
 
-/* -------------------------------------------------------------- */
-/*      Find a tiltle (sort of) in a  VIDEO_TS.IFO file           */
-/* -------------------------------------------------------------- */
-
-static char *find_vob_title(TrackItem *tmeta)
-{
-    char fname[PATH_MAX];
-    static char name[80];
-    char buf[260];
-    char *p;
-
-    memset(name, 0, sizeof(name));
-
-    strncpy(fname, tmeta->filename, sizeof(fname));
-
-    if ((p = strrchr(fname, '/')) != NULL) {
-        *p = '\0';
-        strncat(fname, "/VIDEO_TS.IFO", sizeof(fname)-1);
-    }
-
-    FILE *fp = fopen(fname, "rb");
-    if (!fp)
-        return NULL;
-
-    if (fread(buf, 1, 256, fp) != 256) {
-        fclose(fp);
-        return NULL;
-    }
-
-    if (memcmp(buf + 0x00, "DVDVIDEO-VMG", 12) != 0) {
-        fclose(fp);
-        return NULL;
-    }
-
-    if (fseek(fp, IFO_PROVIDER_ID_OFFSET, SEEK_SET) != 0) {
-        fclose(fp);
-        return NULL;
-    }
-
-    if (fread(buf, 1, sizeof(buf), fp) != sizeof(buf)) {
-        fclose(fp);
-        return NULL;
-    }
-
-    fclose(fp);
-
-    size_t len = IFO_PROVIDER_ID_LEN;
-    size_t size = tmeta->maxb;
-
-    while (len > 0 && (buf[len - 1] == '\0' || buf[len - 1] == ' '))
-        len--;
-
-    if (len >= size)
-        len = size - 1;
-
-    memcpy(name, buf, len);
-    name[len] = '\0';
-
-    if (strlen(name))
-        return name;
-
-    return NULL;
-
-}
-
 /* ---------------------------------------------------------------- */
 /* Find track number based on a file name i.e "02 Dinah-Moe Humm"   */
 /* ---------------------------------------------------------------- */
@@ -103,45 +38,6 @@ static void get_track_from_filename(TrackItem *tmeta)
 {
     const char *p = tmeta->filename;
     char *e = strrchr(tmeta->filename, '.');
-
-    if (e != NULL && !strcmp(e, ".VOB"))
-    {
-        int track_no = 1;
-
-        int vts_num = 0;
-        int vob_chunk = 0;
-        int done = 0;
-
-        char *d = strrchr(p,  '_');
-        if (d != NULL) {
-            d++;
-            if (d != NULL && isdigit((unsigned char)*d))
-            {
-                char *fn;
-
-                if ((fn = strrchr(tmeta->filename, '/')) != NULL)
-                {
-                    fn++;    // Point to filename only
-
-                    if (sscanf(fn, "VTS_%d_%d.VOB", &vts_num, &vob_chunk) == 2)
-                    {
-                        // Prepare for qsort() later
-                        tmeta->track_no = (vts_num*10)+vob_chunk;
-                        done = 1;
-                    }
-                }
-            }
-        }
-
-        if (!done) tmeta->track_no = track_no = tmeta->seq_track_no++;
-
-        if ((p=find_vob_title(tmeta)) != NULL)
-            snprintf(tmeta->title, tmeta->maxb, "%s %d : %d", p, vts_num, vob_chunk);
-        else
-            snprintf(tmeta->title, tmeta->maxb, "Video %d : %d", vts_num, vob_chunk);
-
-        return;
-    }
 
     if (e != NULL)  // Remove extension from filename
         *e = '\0';
@@ -170,246 +66,6 @@ static void get_track_from_filename(TrackItem *tmeta)
        // tmeta->track_no = tolower(p[0]);    // Alpha numeric on first letter
 
     snprintf(tmeta->title, tmeta->maxb, "%s", p);
-}
-
-// Convert the DVD's BCD format to standard integers
-static int bcd_to_int(uint8_t bcd) {
-    return ((bcd >> 4) * 10) + (bcd & 0x0F);
-}
-
-// Silent logging function to avoid CSS warnings from libdvdread
-static void dvd_quiet_logger(void *priv, dvd_logger_level_t level, const char *fmt, va_list list) {
-    (void)priv;
-    (void)level;
-    (void)fmt;
-    (void)list;
-}
-
-// Helper function for qsort (in case a VOB contains multiple PGCs that end up out of order)
-static int cmp_int(const void *a, const void *b) {
-    return (*(const int *)a - *(const int *)b);
-}
-
-// Calculates the exact duration and populates 'ticks_out' with chapter offsets (in seconds) for a VOB file.
-// Returns the total duration in seconds (or -1 on error). The number of ticks is stored in *num_ticks_out.
-static int get_single_vob_info_from_ifo(dvd_reader_t *dvd, const char *video_ts_dir,
-                                        int vts_num, int vob_chunk,
-                                        int *ticks_out, int max_ticks, int *num_ticks_out)
-{
-    if (num_ticks_out) *num_ticks_out = 0;
-
-    uint32_t chunk_start_sector = 0;
-    uint32_t chunk_end_sector = 0;
-
-    // Calculate the start and end sectors for the selected VOB file (1 DVD sector = 2048 bytes)
-    for (int i = 1; i <= vob_chunk; i++) {
-        char vob_path[PATH_MAX];
-        snprintf(vob_path, sizeof(vob_path), "%sVTS_%02d_%d.VOB", video_ts_dir, vts_num, i);
-
-        struct stat st;
-        if (stat(vob_path, &st) != 0) {
-            return -1;
-        }
-        uint32_t sectors = (uint32_t)(st.st_size / 2048);
-        if (i < vob_chunk) {
-            chunk_start_sector += sectors;
-        } else {
-            chunk_end_sector = chunk_start_sector + sectors;
-        }
-    }
-
-    ifo_handle_t *vts_ifo = ifoOpen(dvd, vts_num);
-    if (!vts_ifo || !vts_ifo->vts_pgcit) {
-        if (vts_ifo) ifoClose(vts_ifo);
-        return -1;
-    }
-
-    double total_sec = 0.0;
-    int tick_count = 0;
-
-    uint32_t counted_sectors[1024];
-    int counted_count = 0;
-
-    for (int p = 0; p < vts_ifo->vts_pgcit->nr_of_pgci_srp; p++) {
-        pgc_t *pgc = vts_ifo->vts_pgcit->pgci_srp[p].pgc;
-        if (!pgc || !pgc->cell_playback) continue;
-
-        for (int c = 0; c < pgc->nr_of_cells; c++) {
-            cell_playback_t *cell = &pgc->cell_playback[c];
-
-            // Skip cells outside this VOB file's sector range
-            if (cell->last_sector < chunk_start_sector || cell->first_sector >= chunk_end_sector) {
-                continue;
-            }
-
-            // Check whether this physical cell has already been counted from another PGC
-            int already_counted = 0;
-            for (int k = 0; k < counted_count; k++) {
-                if (counted_sectors[k] == cell->first_sector) {
-                    already_counted = 1;
-                    break;
-                }
-            }
-            if (already_counted) continue;
-
-            if (counted_count < 1024) {
-                counted_sectors[counted_count++] = cell->first_sector;
-            }
-
-            // Check whether this cell starts a new chapter/program ---
-            // (Requires that the start of the cell is actually located within this VOB file, not in the previous one)
-            if (ticks_out && num_ticks_out && pgc->program_map && cell->first_sector >= chunk_start_sector) {
-                int is_chapter_start = 0;
-                for (int prog = 0; prog < pgc->nr_of_programs; prog++) {
-                    // program_map is 1-based
-                    if ((pgc->program_map[prog] - 1) == c) {
-                        is_chapter_start = 1;
-                        break;
-                    }
-                }
-
-                // Add a tick if it is a chapter and not right at the start of the file (0 sec)
-                int current_tick_sec = (int)(total_sec + 0.5);
-                if (is_chapter_start && current_tick_sec > 1 && tick_count < max_ticks) {
-                    ticks_out[tick_count++] = current_tick_sec;
-                }
-            }
-
-            dvd_time_t *t = &cell->playback_time;
-            double cell_sec = bcd_to_int(t->hour) * 3600.0 +
-                              bcd_to_int(t->minute) * 60.0 +
-                              bcd_to_int(t->second);
-
-            // Räkna ut hur stor del av cellen som ligger inom denna VOB-fil
-            uint32_t cell_total_sectors = (cell->last_sector - cell->first_sector) + 1;
-            uint32_t overlap_start = (cell->first_sector > chunk_start_sector) ? cell->first_sector : chunk_start_sector;
-            uint32_t overlap_end   = (cell->last_sector < chunk_end_sector) ? cell->last_sector : (chunk_end_sector - 1);
-
-            if (cell_total_sectors > 0 && overlap_end >= overlap_start) {
-                uint32_t overlap_sectors = (overlap_end - overlap_start) + 1;
-                total_sec += cell_sec * ((double)overlap_sectors / (double)cell_total_sectors);
-            }
-        }
-    }
-
-    ifoClose(vts_ifo);
-
-    // Sort and remove any duplicate ticks
-    if (ticks_out && num_ticks_out && tick_count > 0) {
-        qsort(ticks_out, tick_count, sizeof(int), cmp_int);
-        int unique_count = 0;
-        for (int i = 0; i < tick_count; i++) {
-            if (i == 0 || ticks_out[i] != ticks_out[i - 1]) {
-                ticks_out[unique_count++] = ticks_out[i];
-            }
-        }
-        *num_ticks_out = unique_count;
-    }
-
-    return (int)(total_sec + 0.5);
-}
-
-/* --------------------------------------------------- */
-/*                Veryfy a DVD VOB                     */
-/* --------------------------------------------------- */
-
-static int get_plist_vob(const char *q_path)
-{
-    if (!q_path) return 1;
-
-    int vts_num = 0;
-    int vob_chunk = 0;
-
-    // Extract the filename after the last '/'
-    const char *vtn = strrchr(q_path, '/');
-    if (vtn != NULL) {
-        vtn++; // Skip past '/'
-    } else {
-        vtn = q_path; // If only the filename was submitted, without the path
-    }
-
-    // Match only VTS_XX_Y.VOB (automatically skips VIDEO_TS.VOB and VTS_XX_0.VOB)
-    if (sscanf(vtn, "VTS_%d_%d.VOB", &vts_num, &vob_chunk) != 2 || vob_chunk <= 0) {
-        return 1;
-    }
-
-    // Verify that the VOB file contains valid video and audio using FFmpeg
-    AVFormatContext *fmt_ctx = NULL;
-    if (avformat_open_input(&fmt_ctx, q_path, NULL, NULL) < 0) {
-        return 1;
-    }
-
-    if (avformat_find_stream_info(fmt_ctx, NULL) < 0) {
-        avformat_close_input(&fmt_ctx);
-        return 1;
-    }
-
-    int video_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
-    int audio_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
-
-    int has_valid_video = 0;
-    int has_valid_audio = 0;
-
-    if (video_idx >= 0) {
-        AVCodecParameters *vpar = fmt_ctx->streams[video_idx]->codecpar;
-        if (vpar->codec_id != AV_CODEC_ID_NONE && vpar->width > 0 && vpar->height > 0) {
-            has_valid_video = 1;
-        }
-    }
-
-    if (audio_idx >= 0) {
-        AVCodecParameters *apar = fmt_ctx->streams[audio_idx]->codecpar;
-        if (apar->codec_id != AV_CODEC_ID_NONE && apar->sample_rate > 0) {
-            has_valid_audio = 1;
-        }
-    }
-
-    avformat_close_input(&fmt_ctx);
-
-#if 0
-    // Debug section only
-    // Extract the folder path (including the trailing '/')
-    char video_ts_dir[PATH_MAX];
-    snprintf(video_ts_dir, sizeof(video_ts_dir), "%s", q_path);
-    char *last_slash = strrchr(video_ts_dir, '/');
-    if (last_slash != NULL) {
-        *(last_slash + 1) = '\0';
-    } else {
-        snprintf(video_ts_dir, sizeof(video_ts_dir), "./");
-    }
-
-    // Silently open the DVD folder and retrieve the duration for this specific VOB file via the IFO file.
-    dvd_logger_cb log_cb = { .pf_log = dvd_quiet_logger };
-    dvd_reader_t *dvd = DVDOpen2(NULL, &log_cb, video_ts_dir);
-
-
-    if (dvd != NULL) {
-        int ticks[JOB_TICKS_MARKS];
-        int num_ticks = 0;
-        int total_seconds = get_single_vob_info_from_ifo(dvd, video_ts_dir, vts_num, vob_chunk, ticks, JOB_TICKS_MARKS, &num_ticks);
-
-        if (total_seconds >= 0) {
-            int minutes = total_seconds / 60;
-            int seconds = total_seconds % 60;
-            printf("%s; Längd: %02d:%02d (%d sekunder totalt) | Ticks (%d st): ",
-                   q_path, minutes, seconds, total_seconds, num_ticks);
-
-            for (int i = 0; i < num_ticks; i++) {
-                printf("%ds ", ticks[i]);
-            }
-            printf("\n");
-        } else {
-            printf("%s; Length: Unknown (IFO missing)\n", q_path);
-        }
-        DVDClose(dvd);
-    }
-
-#endif
-    if (has_valid_video && has_valid_audio) {
-        return 0;
-    }
-
-    return 1;
 }
 
 /* --------------------------------------------------- */
@@ -537,17 +193,6 @@ static int compare_tracks(const void *a, const void *b) {
     return ((TrackItem*)a)->track_no - ((TrackItem*)b)->track_no;
 }
 
-// Checksum from a file path
-static uint32_t hash_path(const char *path)
-{
-    uint32_t hash = 2166136261u;
-    while (*path) {
-        hash ^= (unsigned char)(*path++);
-        hash *= 16777619u;
-    }
-    return hash;
-}
-
 /* ------------------------------------------------------------------------ */
 /*                             Public Section                               */
 /* ------------------------------------------------------------------------ */
@@ -634,10 +279,6 @@ void show_audio_metadata(Playlist *pl)
 
     int64_t seconds = -1;
     int64_t r_seconds = -1;
-    static int last_r_seconds = -1;
-    static uint32_t last_hash = -1;
-    uint32_t cur_hash = hash_path(g_fmt_ctx->url);
-    static char folder[80];
 
     // Duration is expressed in AV_TIME_BASE units (microseconds)
     int64_t duration_us = g_fmt_ctx->duration;
@@ -677,36 +318,6 @@ void show_audio_metadata(Playlist *pl)
 
     // Preliminary duration
     r_seconds = seconds;
-
-    // Check if we re playing DVD VOBs.
-    if (last_hash != cur_hash)
-    {
-        if (g_current_job->is_vob)
-        {
-            if (g_current_job->real_duration_sec > 0) {
-                last_r_seconds = r_seconds = g_current_job->real_duration_sec;
-                last_hash = hash_path(g_fmt_ctx->url);
-            } else pl->s_duration = r_seconds;  // Will give bogus results sometimes
-
-            char *path = pl->path;
-            size_t len = strlen(path);
-            while (len > 0 && path[len - 1] == '/') { len--;}
-            size_t start = len;
-            while (start > 0 && path[start - 1] != '/') { start--; }
-            snprintf(folder, sizeof(folder), "Album:    %.*s", (int)(len - start), path + start);
-
-            if (g_current_job->num_ticks) {
-                pl->num_ticks = g_current_job->num_ticks;
-                for (int i = 0; i < g_current_job->num_ticks; i++) {
-                    pl->ticks[i] = g_current_job->ticks[i];
-                }
-            } else pl->num_ticks = 0;
-
-        }
-    } else if (last_hash == cur_hash && last_r_seconds != -1) {
-        r_seconds = last_r_seconds;
-        strncpy(pl->album, folder, sizeof(folder)-1);
-    }
 
     // Update player
     snprintf(pl->duration, sizeof(pl->duration),
@@ -812,7 +423,6 @@ int scandirs(Playlist *plist)
             }
 
             if (   strcasecmp(p, "iso")     != 0
-                && strcasecmp(p, "VOB")     != 0
                 && strcasecmp(p, "wav")     != 0
                 && strcasecmp(p, "avi")     != 0
                 && strcasecmp(p, "mp4")     != 0
@@ -821,20 +431,12 @@ int scandirs(Playlist *plist)
                 && strcasecmp(p, "mkv")     != 0
                 && strcasecmp(p, "wma")     != 0
                 && strcasecmp(p, "flac")    != 0
+                && strcmp(p,     "IFO")     != 0
                 && strcasecmp(p, "m2ts")    != 0
                 && strcmp(p,     "mp3")     != 0)
                 {
                     continue;   // Ignore other file types completely
                 }
-        }
-
-        if (p != NULL && !strcasecmp(p, "VOB")) {
-            if (get_plist_vob(q_path))
-                continue;
-        }
-
-        if (p != NULL && !strcasecmp(p, "iso")) {
-
         }
 
         if (plist->search != 0) {
@@ -1528,8 +1130,6 @@ static int decoder_thread(void *arg)
 
     job->num_ticks = 0;
 
-    job->is_vob = 0;
-
     int audio_stream = -1;
     int video_stream = -1;
 
@@ -1537,27 +1137,34 @@ static int decoder_thread(void *arg)
     AVFrame *vframe = NULL;
 
     job->ps.run = 0;
-    audio.is_iso = job->is_iso = 0;
+    audio.is_iso = job->is_iso = job->is_ifo = 0;
 
     // DVD (ISO) videos have their own file path
     size_t len = strlen(job->filename);
-    if (len >= 4 && strcasecmp(job->filename + len - 4, ".iso") == 0)
-    {
-        char buf[PATH_MAX];
 
-        memset(&job->ps, 0, sizeof(PlayerState));
-        memset(&job->ps.dvd_ctx, 0, sizeof(DvdNavCtx));
+    if ((len >= 4 && strcasecmp(job->filename + len - 4, ".iso") == 0)
+        || strcmp(job->filename, "VIDEO_TS.IFO") == 0)
+    {
+        char full_path[PATH_MAX];
 
         audio.is_iso = job->is_iso = 1;
+        if (strcmp(job->filename, "VIDEO_TS.IFO") == 0)
+            job->is_ifo = 1;
+
+        memset(&job->ps, 0, sizeof(PlayerState));
+
+        // Signal to the DVD Menu to start
         SDL_AtomicSet(&job->ps.is_in_menu, 1);
 
         while(SDL_AtomicGet(&job->ps.is_in_menu))
             SDL_Delay(1000);
 
-        snprintf(buf, sizeof(buf), "%s%s", job->filepath, job->filename);
+        snprintf(full_path, sizeof(full_path), "%s%s", job->filepath, job->filename);
 
-        if (init_dvd_nav(job, buf, 0, 1) < 0) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) main decoder_thread: Could bot open %s", buf);
+        if (init_dvd_nav(job, job->is_ifo == 0? full_path : job->filepath, 0, 1) < 0) {
+
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                "(doMedia) main decoder_thread: Could bot open %s", job->is_ifo == 0? full_path : job->filepath);
             goto cleanup;
         } else { 
             SDL_LockMutex(g_job_mutex);
@@ -1635,28 +1242,6 @@ static int decoder_thread(void *arg)
     {
         //printf("// Video file with audio (e.g., .mp4, .mkv)\n");
         audio.is_video = 1; // Video with audio
-
-        if (strcmp(job->filename + strlen(job->filename) - 4, ".VOB") == 0)
-        {
-            int vts_num = 0;
-            int vob_chunk = 0;
-            job->real_duration_sec = 0;
-
-            if (sscanf(job->filename, "VTS_%d_%d.VOB", &vts_num, &vob_chunk) == 2)
-            {
-                dvd_logger_cb log_cb = { .pf_log = dvd_quiet_logger };
-                dvd_reader_t *dvd = DVDOpen2(NULL, &log_cb, job->filepath);
-
-                if (dvd != NULL)
-                {
-                    job->real_duration_sec = get_single_vob_info_from_ifo(dvd, job->filepath,
-                        vts_num, vob_chunk, job->ticks, JOB_TICKS_MARKS, &job->num_ticks);
-                    DVDClose(dvd);
-                    if (job->real_duration_sec > 10)
-                        job->is_vob = 1;
-                }
-            }
-        }
     } else if (audio_stream >= 0)
     {
         //printf("// Pure audio, album art ignored\n");
@@ -1748,44 +1333,23 @@ static int decoder_thread(void *arg)
             double target_seconds = target_ms / 1000.0;
             int seek_ok = 0;
 
-            // Check whether it is a VOB file (for which we have real_duration_sec from the IFO)
-            if (job->is_vob && job->real_duration_sec > 10)
-            {
-                int64_t file_size = avio_size(fmt->pb);
-                if (file_size > 0) {
-                    double ratio = target_seconds / job->real_duration_sec;
-                    if (ratio < 0.0) ratio = 0.0;
-                    if (ratio > 0.99) ratio = 0.99; // Avoid jumping straight to EOF
+            // Standard exact search for FLAC, MP3, MP4, MKV, etc.
+            int64_t start_offset = (fmt->start_time != AV_NOPTS_VALUE) ? fmt->start_time : 0;
+            int64_t seek_ts = start_offset + (int64_t)(target_seconds * AV_TIME_BASE);
 
-                    int64_t target_byte = (int64_t)(ratio * file_size);
-                    if (av_seek_frame(fmt, -1, target_byte, AVSEEK_FLAG_BYTE) >= 0) {
-                        seek_ok = 1;
-                        // Disable exact_seek_pts for VOB, as the PTS clock does not follow target_seconds.
-                        job->exact_seek_pts = AV_NOPTS_VALUE;
-                        job->exact_video_seek_pts = AV_NOPTS_VALUE;
-                    }
-                }
-            }
-            else
-            {
-                // Standard exact search for FLAC, MP3, MP4, MKV, etc.
-                int64_t start_offset = (fmt->start_time != AV_NOPTS_VALUE) ? fmt->start_time : 0;
-                int64_t seek_ts = start_offset + (int64_t)(target_seconds * AV_TIME_BASE);
-
-                if (av_seek_frame(fmt, -1, seek_ts, AVSEEK_FLAG_BACKWARD) >= 0) {
-                    seek_ok = 1;
-                    job->exact_seek_pts = av_rescale_q(
+            if (av_seek_frame(fmt, -1, seek_ts, AVSEEK_FLAG_BACKWARD) >= 0) {
+                seek_ok = 1;
+                job->exact_seek_pts = av_rescale_q(
+                    seek_ts,
+                    AV_TIME_BASE_Q,
+                    fmt->streams[audio_stream]->time_base
+                );
+                if (video_stream >= 0 && vcodec) {
+                    job->exact_video_seek_pts = av_rescale_q(
                         seek_ts,
                         AV_TIME_BASE_Q,
-                        fmt->streams[audio_stream]->time_base
+                        fmt->streams[video_stream]->time_base
                     );
-                    if (video_stream >= 0 && vcodec) {
-                        job->exact_video_seek_pts = av_rescale_q(
-                            seek_ts,
-                            AV_TIME_BASE_Q,
-                            fmt->streams[video_stream]->time_base
-                        );
-                    }
                 }
             }
 

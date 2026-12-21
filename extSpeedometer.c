@@ -94,7 +94,7 @@ void doVaClean(sdl2_app *sdlApp)
     sdlApp->conf->playlist.search = search;
 }
 
-
+// A DVD Menu System funktion - doMedia()
 static void render_video_frame(PlayerState_menu *ps, AVFrame *f) {
     if (!f || f->width <= 0 || f->height <= 0) return;
 
@@ -137,6 +137,7 @@ static void render_video_frame(PlayerState_menu *ps, AVFrame *f) {
     SDL_PumpEvents();
 }
 
+// A DVD Menu System funktion - doMedia()
 static int map_touch_to_dvd(PlayerState_menu *ps, float tx, float ty, int *out_x, int *out_y) {
     int sx = (int)(tx * ps->win_w);
     int sy = (int)(ty * ps->win_h);
@@ -154,6 +155,7 @@ static int map_touch_to_dvd(PlayerState_menu *ps, float tx, float ty, int *out_x
     return 1;
 }
 
+// A DVD Menu System funktion - doMedia()
 static void poll_sdl_events(PlayerState_menu *ps) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -202,6 +204,7 @@ static void poll_sdl_events(PlayerState_menu *ps) {
     }
 }
 
+// A DVD Menu System funktion - doMedia()
 static int dvd_read_packet(void *opaque, uint8_t *avio_buf, int buf_size) {
     PlayerState_menu *ps = (PlayerState_menu *)opaque;
     uint8_t sector[DVD_VIDEO_LB_LEN];
@@ -296,7 +299,7 @@ static int dvd_read_packet(void *opaque, uint8_t *avio_buf, int buf_size) {
     return AVERROR_EOF;
 }
 
-// Silent DVD Log
+// Silent DVD NAV Log
 static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
                               const char *fmt, va_list args)
 {
@@ -306,6 +309,9 @@ static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
     (void)args;
 }
 
+/* -------------------------------------------------- */
+/* Functions for the DVD Menu System                  */
+/* -------------------------------------------------- */
 int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
 {
     int rval = 1;
@@ -335,8 +341,9 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
 
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
-    if(!dvdnav_open2(&ps.dvdnav, NULL,  &log_cb, filename)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to open DVD NAV %s", filename);
+    if(!dvdnav_open2(&ps.dvdnav, NULL,  &log_cb, job->is_ifo == 1? job->filepath : filename)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to open DVD NAV %s",
+            job->is_ifo == 1? job->filepath : filename);
         goto clean;
     }
 
@@ -1087,7 +1094,7 @@ static int is_audio_file(const char *name)
            has_extension(name, ".wma")  ||
            has_extension(name, ".iso")  ||
            has_extension(name, ".m2ts") ||
-           has_extension(name, ".VOB")  ||
+           has_extension(name, ".IFO")  ||
            has_extension(name, ".wav");
 }
 

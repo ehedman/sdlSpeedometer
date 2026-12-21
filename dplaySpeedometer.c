@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <libgen.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -287,14 +288,12 @@ int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
 
     if (!job->ps.init_failed) { // DVD Menu system failed.
         if (dvdnav_title_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title) != DVDNAV_STATUS_OK) {
-            dvdnav_close(job->ps.dvd_ctx.nav);
-            job->ps.dvd_ctx.nav = NULL;
-            return -1;
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD NAV: Menu Failed to hanlde chapter %d", job->ps.dvd_ctx.current_title);
+        } else {
+            dvdnav_part_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title, job->ps.dvd_ctx.current_chapter);
+            return 0;
         }
-
-        dvdnav_part_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title, job->ps.dvd_ctx.current_chapter);
-
-        return 0;
+        // Fall through and take the longest chapter
     }
 
     // If title <= 0 (or if we want to find the main movie): locate the title with the longest runtime
@@ -391,13 +390,12 @@ static int dvd_init(DecoderJob *job)
     if (job->ps.dvd_ctx.total_chapters > MAX_CHAPTERS)
         job->ps.dvd_ctx.total_chapters = MAX_CHAPTERS;
 
-    char dvd_path[PATH_MAX];
 
     /* Obtain the disc name using a temporary dvdnav handle. */
     dvdnav_t *dvd = NULL;
     const char *disc_name = NULL;
 
-    if (snprintf(dvd_path, sizeof(dvd_path), "%s%s", job->filepath, job->filename) >= (int)sizeof(dvd_path))
+    if (strlen(job->filepath)+strlen(job->filename) >= PATH_MAX)
     {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: DVD path is too long");
         return 1;
@@ -405,12 +403,25 @@ static int dvd_init(DecoderJob *job)
 
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
-    if(!dvdnav_open2(&dvd, NULL,  &log_cb, dvd_path)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: Failed to open DVD NAV");
+    char fb_disc_name[PATH_MAX] = { '\0' };
+
+    if (job->is_ifo) {
+        strncpy(fb_disc_name, job->filepath, strlen(job->filepath)-1);
+
+        char *ptr = strrchr(fb_disc_name, '/');
+        if (ptr)
+            *ptr = '\0';
+        snprintf(fb_disc_name, 38, "%s", basename(fb_disc_name));
+    }
+
+    if(!dvdnav_open2(&dvd, NULL,  &log_cb, job->is_ifo == 1? job->filepath : job->filename)) {
+
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: Failed to open DVD NAV for %s",
+            job->is_ifo == 1? job->filepath : job->filename);
         return 1;
     } else {
         if (dvdnav_get_title_string(dvd, &disc_name) == DVDNAV_STATUS_OK && disc_name != NULL) {
-            snprintf(ps->title, sizeof(ps->title), "DVD Title:      %s", disc_name);
+            snprintf(ps->title, sizeof(ps->title), "DVD Title: %s", disc_name[0]=='\0'? fb_disc_name : disc_name);
         } else {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) dvd_init: Failed obtain DVD Title");
             memset(ps->title, 0, sizeof(ps->title));

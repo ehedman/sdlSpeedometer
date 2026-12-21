@@ -3122,11 +3122,12 @@ static int doMedia(sdl2_app *sdlApp)
             }
         }
 
+        // We are asked to go into DVD Menu Mode?
         if (media_is_iso() && g_current_job != NULL && SDL_AtomicGet(&g_current_job->ps.is_in_menu))
         {
             int rval = do_dvd_menu(sdlApp->renderer, g_current_job, w, h);
             if (!rval) {
-                command_push(CMD_PLAY);
+                command_push(CMD_PLAY); // Play the selected chapter now
                 g_current_job->ps.run = 1;
             }
             SDL_AtomicSet(&g_current_job->ps.is_in_menu, 0);
@@ -3275,6 +3276,19 @@ static int doMedia(sdl2_app *sdlApp)
 
         static int last_item_y;
         const int irow_height = 26;
+
+        char fb_disc_name[PATH_MAX] = { '\0' };
+
+        if (sdlApp->conf->playlist.apath != NULL) {
+            strncpy(fb_disc_name, sdlApp->conf->playlist.apath, strlen(sdlApp->conf->playlist.apath)-1);
+
+            char *ptr = strrchr(fb_disc_name, '/');
+            if (ptr) {
+                *ptr = '\0';
+                snprintf(fb_disc_name, 38, "%s", basename(fb_disc_name));
+            } else fb_disc_name[0] = '\0';
+        }
+
         if (scrl_offset >= sdlApp->conf->playlist.count) {scrl_offset = 0;}
 
         if (!fullScr) {
@@ -3289,6 +3303,10 @@ static int doMedia(sdl2_app *sdlApp)
                 file_click_areas[i].y = last_item_y = item_y;
                 file_click_areas[i].w = 400;
                 file_click_areas[i].h = 24;
+
+                // Do not include VTS_. That is the task of the DVD menu.
+                if (!strncmp(sdlApp->conf->playlist.files[i + scrl_offset], "VTS_", 4))
+                    continue;
 
                 // Highlight the row faintly to indicate that it is interactive.
                 SDL_SetRenderDrawColor(sdlApp->renderer, 45, 45, 45, 255);
@@ -3339,6 +3357,11 @@ static int doMedia(sdl2_app *sdlApp)
                         }
                     }
                 } else display_name = title;
+
+                if (strlen(display_name) && !strncmp(display_name, "VIDEO_TS", 8) && fb_disc_name[0] != 0)
+                {
+                    display_name = fb_disc_name;
+                }
 
                 draw_textc(sdlApp->renderer, fontMsg, display_name, 55, item_y + 2, 0, color);
             }
@@ -3454,7 +3477,8 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
         }
 
-        if (media_is_iso() && !fullScr && g_current_job->ps.first_frame_drawn) {
+        // Show DVD Album Title
+        if (media_is_iso() && !fullScr && g_current_job->ps.first_frame_drawn && !aeq_enabled) {
             if (strlen(sdlApp->conf->playlist.album)) {
                 draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.album, 60, indx, 0, color_black);
             }

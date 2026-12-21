@@ -133,8 +133,8 @@ typedef struct
     int real_duration_sec;
     int ticks[JOB_TICKS_MARKS];
     int num_ticks;
-    int is_vob;
     int is_iso;
+    int is_ifo;
     PlayerState ps;
     Playlist *playlist;
 
