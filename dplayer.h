@@ -132,6 +132,7 @@ typedef struct {
     int title;
     int part;
     int quit;
+    int failed_cnt;
     int debug;
 } PlayerState_menu;
 

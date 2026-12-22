@@ -135,6 +135,7 @@ static void render_video_frame(PlayerState_menu *ps, AVFrame *f) {
     SDL_RenderCopy(ps->renderer, ps->texture, NULL, &ps->dst_rect);
     SDL_RenderPresent(ps->renderer);
     SDL_PumpEvents();
+    SDL_Delay(40);
 }
 
 // A DVD Menu System funktion - doMedia()
@@ -261,8 +262,20 @@ static int dvd_read_packet(void *opaque, uint8_t *avio_buf, int buf_size) {
             }
 
             case DVDNAV_WAIT:
-                if (ps->debug) printf("DVDNAV: Wait -> skip\n");
+                if (ps->dec_ctx != NULL && avcodec_is_open(ps->dec_ctx) && ps->frame != NULL) {
+                    // Force the FFmpeg decoder to output the final menu image
+                    avcodec_send_packet(ps->dec_ctx, NULL);
+                    while (avcodec_receive_frame(ps->dec_ctx, ps->frame) == 0) {
+                        render_video_frame(ps, ps->frame);
+                    }
+                    avcodec_flush_buffers(ps->dec_ctx);
+                }
+
                 dvdnav_wait_skip(ps->dvdnav);
+                if (ps->failed_cnt++ > 200) {
+                    ps->quit = 1;
+                    return AVERROR_EOF;
+                }
                 break;
 
             case DVDNAV_HIGHLIGHT: {
@@ -341,14 +354,27 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
 
     dvdnav_logger_cb log_cb = { .pf_log = silent_dvdnav_log };
 
-    if(!dvdnav_open2(&ps.dvdnav, NULL,  &log_cb, job->is_ifo == 1? job->filepath : filename)) {
+    if(!dvdnav_open2(&ps.dvdnav, NULL, ps.debug==1? NULL : &log_cb, job->is_ifo == 1? job->filepath : filename)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to open DVD NAV %s",
             job->is_ifo == 1? job->filepath : filename);
         goto clean;
     }
 
     dvdnav_set_region_mask(ps.dvdnav, 0xFF);
-    dvdnav_menu_language_select(ps.dvdnav, "sv");   // FIXA från ENV
+
+    const char *env_lang = getenv("LANG");
+    char dvd_lang[3] = "en";
+
+    if (env_lang != NULL && strlen(env_lang) >= 2 &&
+        env_lang[0] >= 'a' && env_lang[0] <= 'z' &&
+        env_lang[1] >= 'a' && env_lang[1] <= 'z') {
+
+        dvd_lang[0] = env_lang[0];
+        dvd_lang[1] = env_lang[1];
+        dvd_lang[2] = '\0';
+    }
+
+    dvdnav_menu_language_select(ps.dvdnav, dvd_lang);
 
     const int avio_buf_size = DVD_VIDEO_LB_LEN * 16;
     avio_buf = (uint8_t *)av_malloc(avio_buf_size);
