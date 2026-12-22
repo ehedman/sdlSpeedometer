@@ -3128,7 +3128,6 @@ static int doMedia(sdl2_app *sdlApp)
             int rval = do_dvd_menu(sdlApp->renderer, g_current_job, w, h);
             if (!rval) {
                 command_push(CMD_PLAY); // Play the selected chapter now
-                g_current_job->ps.run = 1;
             }
             SDL_AtomicSet(&g_current_job->ps.is_in_menu, 0);
         }
@@ -3591,7 +3590,6 @@ static int doMedia(sdl2_app *sdlApp)
         if( media_is_iso() && sdlApp->conf->playlist.s_duration) {
             if (player_get_cur_pos_sec()+1 >= sdlApp->conf->playlist.s_duration) {
                 fullScr_t = fullScr = 0;
-                apause = 1;
                 command_push(CMD_STOP); SDL_Delay(500); command_push(CMD_STOP);
                 sdlApp->conf->playlist.duration[0] = '\0';
                 sdlApp->conf->playlist.s_duration = 0;

@@ -1701,13 +1701,7 @@ static int dvd_control(const int cmd, DecoderJob *job)
 
         case CMD_STOP:
             if (job->ps.run) {
-                SDL_LockMutex(g_current_job->ps.v_mutex);
-                g_current_job->ps.paused = 1;
-                g_current_job->ps.v_size = 0;
-                g_current_job->ps.last_cb_ticks = 0;
-                g_current_job->ps.v_ctx = NULL;
                 g_current_job->ps.run = 0;
-                SDL_UnlockMutex(g_current_job->ps.v_mutex);
             } else g_current_job->ps.run = 2;   // Abort if waiting
             audio.is_iso = 0;
             handled = 1;

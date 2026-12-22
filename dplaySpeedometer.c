@@ -102,6 +102,12 @@ static void dvd_cleanup(DecoderJob *job)
         ps->dvd_ctx.nav = NULL;
     }
 
+    /* Release DVD chapter timing array. */
+    if (ps->times) {
+        free(ps->times);
+        ps->times = NULL;
+    }
+
     /*
      * The playlist is still active ready for the next entry (if any)
      * so we have to clean it here.
@@ -555,8 +561,6 @@ static int dvd_init(DecoderJob *job)
             return 1;
         }
 
-
-
         if (avcodec_parameters_to_context(
                 ps->a_ctx, ps->fmt_ctx->streams[ps->a_idx]->codecpar) < 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -767,6 +771,7 @@ int dvd_decode_thread(DecoderJob *job)
             rn_ticks++;
         }
         free(job->ps.times);
+        job->ps.times = NULL;
     }
 
     job->playlist->num_ticks = rn_ticks;
@@ -799,7 +804,6 @@ int dvd_decode_thread(DecoderJob *job)
             avio_flush(job->ps.avio_ctx);
             job->ps.avio_ctx->eof_reached = 0;
             job->ps.avio_ctx->error = 0;
-            avformat_flush(job->ps.fmt_ctx);
             avformat_flush(job->ps.fmt_ctx);
             avcodec_flush_buffers(job->ps.v_ctx);
             if (job->ps.a_ctx) {
@@ -1166,6 +1170,22 @@ int dvd_decode_thread(DecoderJob *job)
 
         if (job->ps.current_pos_sec >= job->ps.dvd_ctx.total_duration_sec)
             break;
+    }
+
+    // Flush the video decoder (v_ctx)
+    if (job->ps.v_ctx != NULL && job->ps.v_idx >= 0) {
+        avcodec_send_packet(job->ps.v_ctx, NULL);
+        while (avcodec_receive_frame(job->ps.v_ctx, frame) == 0) {
+            av_frame_unref(frame);
+        }
+    }
+
+    // Flush the audio decoder (a_ctx)
+    if (job->ps.a_ctx != NULL && job->ps.a_idx >= 0) {
+        avcodec_send_packet(job->ps.a_ctx, NULL);
+        while (avcodec_receive_frame(job->ps.a_ctx, frame) == 0) {
+            av_frame_unref(frame);
+        }
     }
 
 cleanup:
