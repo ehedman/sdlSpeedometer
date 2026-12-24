@@ -2685,6 +2685,7 @@ static int doMedia(sdl2_app *sdlApp)
     int running;
     int dragging;
     int newDir;
+    int newDirBack;
 
     dragging = newDir = 0;
     running = 1;
@@ -2742,6 +2743,13 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 
+    M2TsData m2tsd;
+    memset(&m2tsd, 0, sizeof(m2tsd));
+
+    char m2ts_root[RMAX_FILENAME] = { '\0' };
+
+    int is_bd = 0;
+
     while (running)
     {
         char msg_tod[40] = { "" };
@@ -2781,6 +2789,8 @@ static int doMedia(sdl2_app *sdlApp)
             sprintf(msg_dbt, cnmea.dbt > 70.0f? "DBT: %.0f" : "DBT: %.1f", cnmea.dbt*m2f);
 
         SDL_UnlockMutex(sdlApp->conf->nm_mutex);
+
+        newDirBack = 0;
 
          while(SDL_PollEvent(&e)) {
 
@@ -2984,6 +2994,7 @@ static int doMedia(sdl2_app *sdlApp)
                         command_push(CMD_STOP);
                         if (left_dirs_indx > 0) --left_dirs_indx;
                         newDir = 1;
+                        newDirBack= 1;
                         apause = 0;
                     }
                 }
@@ -3029,7 +3040,7 @@ static int doMedia(sdl2_app *sdlApp)
         if (!running) break;
 
         if (sdlApp->conf->klicked_media_path != NULL) {
-            strncpy(folder_path, sdlApp->conf->klicked_media_path, RMAX_FILENAME);
+            strncpy(folder_path, sdlApp->conf->klicked_media_path, sizeof(folder_path));
             strncat(folder_path, "/", sizeof(folder_path)-1);
             sdlApp->conf->klicked_media_path = NULL;
             command_push(CMD_PLAY);
@@ -3057,6 +3068,38 @@ static int doMedia(sdl2_app *sdlApp)
             freeEmbeddedArt();
 
             doVaClean(sdlApp);
+            m2ts_clean(&m2tsd);
+            is_bd = 0;
+
+            char bd_disc_path[PATH_MAX] = { '\0' };
+
+            // Check if we are moving inside a BDMV/STREAM  path
+            if (newDirBack) {
+                strncpy(bd_disc_path, folder_path, strlen(folder_path)-1);
+                    char *p = strrchr(bd_disc_path, '/');
+                    if (p != NULL) {
+                        *p = '\0';
+                        if (!strncmp(++p, "BDMV", 4)) {
+                             p = strrchr(bd_disc_path, '/');
+                             if (p != NULL) {
+                                *p = '\0';
+                                if (!stat(bd_disc_path, &stats)) {
+                                    snprintf(folder_path, sizeof(folder_path), "%s/", bd_disc_path);
+                                }
+                            }
+                        }
+                    }
+                    m2ts_root[0] = '\0';
+            } else {
+                snprintf(bd_disc_path, sizeof(bd_disc_path), "%sBDMV/", folder_path);
+                if (!stat(bd_disc_path, &stats)) {
+                    snprintf(bd_disc_path, sizeof(bd_disc_path), "%sBDMV/STREAM/", folder_path);
+                    if (!stat(bd_disc_path, &stats)) {
+                        strncpy(m2ts_root, folder_path, sizeof(m2ts_root));
+                        strncpy(folder_path, bd_disc_path, sizeof(folder_path));
+                    }
+                }
+            }
 
             scrl_offset = left_dirs[left_dirs_indx];
             sdlApp->conf->playlist.path = folder_path;
@@ -3290,12 +3333,33 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (scrl_offset >= sdlApp->conf->playlist.count) {scrl_offset = 0;}
 
-        if (!fullScr) {
+        if (!fullScr)
+        {
+
+            if (!is_bd)
+            {
+                char *p = strrchr(sdlApp->conf->playlist.files[scrl_offset], '.');
+                if (p != NULL && !strcmp(++p, "m2ts"))
+                { 
+                    m2ts_init(&m2tsd);
+
+                    if ((m2tsd.m2ts_ntitles = get_m2ts_title(m2ts_root, &m2tsd)) >0 ) {
+                        is_bd = 1;
+                    } else {
+                        is_bd = 0;
+                        m2ts_clean(&m2tsd);
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                            "(doMedia) Could not initiate m2ts playback: %s", sdlApp->conf->playlist.files[scrl_offset]);
+                    }
+                }
+            }
+
+            int row_cnt = 0;
 
             // Draw the clickable file selector
             for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++)
             {
-                int item_y = 40 + (i * irow_height);
+                int item_y = 40 + (row_cnt++ * irow_height);
                 sliderR.h = item_y - 16;
                 // Save clickable area for the file
                 file_click_areas[i].x = 50;
@@ -3306,6 +3370,25 @@ static int doMedia(sdl2_app *sdlApp)
                 // Do not include VTS_. That is the task of the DVD menu.
                 if (!strncmp(sdlApp->conf->playlist.files[i + scrl_offset], "VTS_", 4))
                     continue;
+
+                int bd_title_not_found = 1;
+
+                if (is_bd)
+                {   // Check if this m2ts file from the list actually match the ones we want
+                    for (int j = 0; j < m2tsd.m2ts_ntitles; j++)
+                    {
+                        char *ptr = strrchr(m2tsd.m2ts_path[j], '/');
+                        ptr++;
+                        if (!strcmp(ptr, sdlApp->conf->playlist.files[i + scrl_offset])) {
+                            bd_title_not_found = 0; break;
+                        }
+                    }
+
+                    if (bd_title_not_found) {
+                        row_cnt--;
+                        continue;
+                    }
+                }
 
                 // Highlight the row faintly to indicate that it is interactive.
                 SDL_SetRenderDrawColor(sdlApp->renderer, 45, 45, 45, 255);
@@ -3344,15 +3427,17 @@ static int doMedia(sdl2_app *sdlApp)
                     char *p = strrchr(filenm, '.');
                     if (p != NULL) {*p = '\0';}
 
-                    // Remove any leading track numbers
-                        display_name = filenm;
-                    if (isdigit((unsigned char)filenm[0])) {
-                        int dummy_index;
-                        int bytes_read = 0;
-                        // %d reads the numbers, %n counts the total number of bytes read,
-                        // and " " (the space) matches whitespace following the number
-                        if (sscanf(filenm, "%d %n", &dummy_index, &bytes_read) >= 1) {
-                            display_name = filenm + bytes_read;
+                    {
+                        // Remove any leading track numbers
+                            display_name = filenm;
+                        if (isdigit((unsigned char)filenm[0])) {
+                            int dummy_index;
+                            int bytes_read = 0;
+                            // %d reads the numbers, %n counts the total number of bytes read,
+                            // and " " (the space) matches whitespace following the number
+                            if (sscanf(filenm, "%d %n", &dummy_index, &bytes_read) >= 1) {
+                                display_name = filenm + bytes_read;
+                            }
                         }
                     }
                 } else display_name = title;
@@ -3362,11 +3447,16 @@ static int doMedia(sdl2_app *sdlApp)
                     display_name = fb_disc_name;
                 }
 
+                if (is_bd && m2tsd.m2ts_title != NULL && row_cnt-1 < m2tsd.m2ts_ntitles) {
+                    if (strlen(m2tsd.m2ts_title[row_cnt-1])) display_name = m2tsd.m2ts_title[row_cnt-1];
+                }
+
                 draw_textc(sdlApp->renderer, fontMsg, display_name, 55, item_y + 2, 0, color);
             }
 
             // Slider background
-            if (sdlApp->conf->playlist.count >  MVISIBLE_FILES) {
+            if ((sdlApp->conf->playlist.count >  MVISIBLE_FILES) && !is_bd)
+            {
                 SDL_SetRenderDrawColor(sdlApp->renderer, dragging == 0?80:130, dragging == 0?80:130, dragging == 0?80:130, 255);
                 SDL_RenderFillRect(sdlApp->renderer, &sliderR);
 
@@ -4171,8 +4261,8 @@ static int doCompass(sdl2_app *sdlApp)
                     break;
                 }
                 if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer && has_mediap) {
-                        if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
-                        //if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
+                        //if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
+                        if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
                         doBreak = 1;
                         break;
                     }

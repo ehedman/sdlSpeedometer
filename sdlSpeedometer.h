@@ -65,6 +65,11 @@
 #define AUDIO_BUFFER_FRAMES 1024
 #define FRAME_SIZE 1024
 
+// m2ts/Blu-ray
+#define M2TS_MAX_TITLES 8
+#define M2TS_MIN_TIME 60
+#define M2TS_MIN_SIZE 30000000
+
 // R/W NMEA data
 #define RMAX_FILENAME 256
 #define RMAX_FILES 256
@@ -370,6 +375,13 @@ typedef struct {
     SDL_ThreadFunction threadPLB;
 } rFileOpts;
 
+typedef struct {
+    char **m2ts_path;
+    char **m2ts_title;
+    int m2ts_ntitles;
+    int m2ts_mintime;
+} M2TsData;
+
 extern int scan_directory(const char *base_path, CoverList *list);
 extern void coverlist_free(CoverList *list);
 extern float auto_scale(float maxDepth);
@@ -386,6 +398,9 @@ extern float to_degrees(float radians);
 extern float normalize_degrees(float deg);
 extern Vector2D nav_to_vector(float course_deg, float speed);
 extern char *scan_directorys(const int indx, const char *base_path);
+extern int get_m2ts_title(char *m2ts_root, M2TsData *m2tsd);
+extern void m2ts_init(M2TsData *data);
+extern void m2ts_clean(M2TsData *m2tsd);
 
 extern void draw_textc(SDL_Renderer *r, TTF_Font *font, const char *txt,
     int x, int y, int l, SDL_Color c);

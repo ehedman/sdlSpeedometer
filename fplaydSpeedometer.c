@@ -444,6 +444,13 @@ int scandirs(Playlist *plist)
                 continue;
         }
 
+        stat(q_path, &stats);
+
+        // Filter out excessive blu-ray meta files.
+        if (p != NULL && !strncmp(p, "m2ts", 4) && stats.st_size < M2TS_MIN_SIZE) {
+            continue;
+        }
+
         // Expand the array using a pointer
         char **tempf = realloc(plist->files,  (plist->count + 1) * sizeof(*plist->files));
         char **tempt = realloc(plist->titles, (plist->count + 1) * sizeof(*plist->titles));
@@ -459,7 +466,6 @@ int scandirs(Playlist *plist)
         // Copy the filename
         plist->files[plist->count] = strdup(entry->d_name);
 
-        stat(q_path, &stats);
         if (S_ISDIR(stats.st_mode)) {
             plist->files[plist->count] = strdup(entry->d_name);
             folder_count++;
@@ -469,7 +475,7 @@ int scandirs(Playlist *plist)
         plist->track_no[plist->count] = 0;
 
         // Copy the title
-        char ttl[100];
+        char ttl[480];
         if (!S_ISDIR(stats.st_mode)) {
 
             tmeta.filename = q_path;
@@ -490,7 +496,7 @@ int scandirs(Playlist *plist)
 
         *ttl = '\0';
 
-        if (plist->files[plist->count] == NULL) {
+        if (plist->files == NULL || plist->files[plist->count] == NULL) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(scandirs files): Could not allocate with  strdup() %s", SDL_GetError());
             goto cleanup;
         }
