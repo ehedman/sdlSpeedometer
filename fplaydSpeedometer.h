@@ -135,6 +135,7 @@ typedef struct
     int num_ticks;
     int is_iso;
     int is_ifo;
+    int is_m2ts;
     PlayerState ps;
     Playlist *playlist;
 

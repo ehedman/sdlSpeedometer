@@ -2792,8 +2792,8 @@ static int doMedia(sdl2_app *sdlApp)
 
         newDirBack = 0;
 
-         while(SDL_PollEvent(&e)) {
-
+         while(SDL_PollEvent(&e))
+        {
             SDL_Point p;
 
             if (sdlApp->conf->aeq.is_present && aeq_enabled && e.type != SDL_QUIT) {
@@ -2999,7 +2999,8 @@ static int doMedia(sdl2_app *sdlApp)
                     }
                 }
 
-                if (!fullScr) {
+                if (!fullScr)
+                {
                     // Click on a file name in the list.
                     for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++) {
                         if (SDL_PointInRect(&p, &file_click_areas[i])) {
@@ -3021,6 +3022,7 @@ static int doMedia(sdl2_app *sdlApp)
                                 fullScr_t = fullScr = 0;
                                 command_push(CMD_STOP);
                                 command_push(CMD_PLAYSEL);
+                                p.x = p.y = 0;
                             }
                         }
                     }
@@ -3335,13 +3337,12 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (!fullScr)
         {
-
             if (!is_bd)
-            {
+            {   // Initialize an m2ts session
                 char *p = strrchr(sdlApp->conf->playlist.files[scrl_offset], '.');
-                if (p != NULL && !strcmp(++p, "m2ts"))
+                if (p != NULL && !strcasecmp(++p, "m2ts"))
                 { 
-                    m2ts_init(&m2tsd);
+                    m2ts_init(&m2tsd, &sdlApp->conf->playlist);
 
                     if ((m2tsd.m2ts_ntitles = get_m2ts_title(m2ts_root, &m2tsd)) >0 ) {
                         is_bd = 1;
@@ -3701,7 +3702,9 @@ static int doMedia(sdl2_app *sdlApp)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia: STOP failed"); 
     }
 
+    m2ts_clean(&m2tsd);
     doVaClean(sdlApp);
+
     freeEmbeddedArt();
 
     sdlApp->conf->udata->mute = 0;
@@ -4261,8 +4264,8 @@ static int doCompass(sdl2_app *sdlApp)
                     break;
                 }
                 if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer && has_mediap) {
-                        //if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
-                        if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
+                        if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
+                        //if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
                         doBreak = 1;
                         break;
                     }

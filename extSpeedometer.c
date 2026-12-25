@@ -592,7 +592,54 @@ static void get_folder_name(const char *path, char *out, size_t out_size) {
     out[name_len] = '\0';
 }
 
-static int scan_bluray_to_playlist(const char *m2ts_root, char **m2ts_title, char **m2ts_rpath, int min_seconds)
+
+static void print_chapters(BLURAY *bd, Playlist *pl)
+{
+    // Load titles (required before bd_get_main_title or bd_get_title_info)
+    // TITLES_RELEVANT filters out duplicates and short menus
+
+    pl->num_ticks = 0;
+
+    uint32_t title_count = bd_get_titles(bd, TITLES_RELEVANT, 0);
+    if (title_count == 0) {
+        return;
+    }
+
+    // Find the index for the main movie (or loop through 0..title_count-1)
+    int main_title_idx = bd_get_main_title(bd);
+    if (main_title_idx < 0) {
+        main_title_idx = 0; // Fallback till första titeln
+    }
+
+    // Retrieve the title information (angle 0 is the default)
+    BLURAY_TITLE_INFO *info = bd_get_title_info(bd, main_title_idx, 0);
+    if (!info) {
+        return;
+    }
+
+    //printf("Playlist: %05u.mpls | Number of chapters: %u\n", info->playlist, info->chapter_count);
+
+    int n_ticks = 0;
+    // Loop through the chapters and convert 90kHz ticks into seconds.
+    for (uint32_t i = 0; i < info->chapter_count; i++) {
+        BLURAY_TITLE_CHAPTER *ch = &info->chapters[i];
+
+        double start_sec = (double)ch->start / 90000.0;
+        //double duration_sec = (double)ch->duration / 90000.0;
+
+        //printf("Chapter %2u: Start = %8.3f s (Duration: %6.3f s)\n", ch->idx + 1, start_sec, duration_sec);
+        // Skip first and last chapter tick.
+        if (i >0 && i < info->chapter_count-1)
+            pl->ticks[n_ticks++] = (int)start_sec;
+    }
+
+    pl->num_ticks = n_ticks;
+
+    bd_free_title_info(info);
+}
+
+// Find m2ts/Blu-ray titles from a BDMV/STREAM folder
+int get_m2ts_title(const char *m2ts_root, M2TsData *m2tsd)
 {
     bd_set_debug_mask(0);
 
@@ -604,26 +651,32 @@ static int scan_bluray_to_playlist(const char *m2ts_root, char **m2ts_title, cha
         return 0;
     }
 
+    print_chapters(bd, m2tsd->pl);
+
     struct stat sb;
 
     int found = 0;
 
     // Retrieve disc title from BDMV/META; otherwise, use the root folder name.
     char fallback_name[256];
+    char disc_title[40];
+
     get_folder_name(m2ts_root, fallback_name, sizeof(fallback_name));
-    const char *disc_title = fallback_name;
 
     const META_DL *meta = bd_get_meta(bd);
+
     if (meta && meta->di_name && meta->di_name[0] != '\0') {
-        disc_title = meta->di_name;
+        snprintf(disc_title, sizeof(disc_title), "%s", meta->di_name);
+    } else {
+        snprintf(disc_title, sizeof(disc_title), "%s", fallback_name);
     }
 
     // Duplicate protection for .m2ts clips that appear in multiple playlists
     char seen_clips[256][16];
     int seen_count = 0;
 
-    // Retrieve relevant playlists (filters out short menu stubs below min_seconds)
-    uint32_t num_titles = bd_get_titles(bd, TITLES_RELEVANT, min_seconds);
+    // Retrieve relevant playlists (filters out short menu stubs below m2ts_mintime)
+    uint32_t num_titles = bd_get_titles(bd, TITLES_RELEVANT, m2tsd->m2ts_mintime);
 
     for (uint32_t i = 0; i < num_titles; i++)
     {
@@ -633,7 +686,8 @@ static int scan_bluray_to_playlist(const char *m2ts_root, char **m2ts_title, cha
         //int total_sec = (int)(ti->duration / 90000ULL);
 
         // Step through the clips in the exact order specified by the playlist
-        for (uint32_t c = 0; c < ti->clip_count; c++) {
+        for (uint32_t c = 0; c < ti->clip_count; c++)
+        {
             const char *clip_id = ti->clips[c].clip_id;
 
             int already_added = 0;
@@ -659,28 +713,28 @@ static int scan_bluray_to_playlist(const char *m2ts_root, char **m2ts_title, cha
             if (sb.st_size < M2TS_MIN_SIZE)
                 continue;
 
-            snprintf(tmpt, sizeof(tmpt), "%s - trk %d", disc_title, i + 1);
-            m2ts_title[found] = strdup(tmpt);
+            snprintf(tmpt, sizeof(tmpt), "%s", disc_title);
+            m2tsd->m2ts_title[found] = strdup(tmpt);
 
             if (ti->clip_count > 1) {
 
-                m2ts_rpath[found] = strdup(tmpp);
+                m2tsd->m2ts_path[found] = strdup(tmpp);
             } else {
 
-                m2ts_rpath[found] = strdup(tmpp);
+                m2tsd->m2ts_path[found] = strdup(tmpp);
             }
 
             found++;
 
-            if (found > M2TS_MAX_TITLES)
+            if (found >= M2TS_MAX_TITLES)
                 break;
 
-            //printf("  [%02u] %s ->   %s  count %d\n", i + 1, m2ts_title[found], m2ts_rpath[0], found);
+            //printf("  [%02u] %s ->   %s  count %d\n", i + 1, m2tsd->m2ts_title[found], m2tsd->m2ts_path[0], found);
         }
 
         bd_free_title_info(ti);
 
-        if (found > M2TS_MAX_TITLES)
+        if (found >= M2TS_MAX_TITLES)
             break;
     }
 
@@ -689,15 +743,7 @@ static int scan_bluray_to_playlist(const char *m2ts_root, char **m2ts_title, cha
     return found;
 }
 
-// Find m2ts/ Blu-ray titles from a BDMV/STREAM folder
-int get_m2ts_title(char *m2ts_root, M2TsData *m2tsd)
-{
-
-    // Filter out everything under m2ts_mintime seconds (menu clips/logos)
-    return scan_bluray_to_playlist(m2ts_root, m2tsd->m2ts_title, m2tsd->m2ts_path, m2tsd->m2ts_mintime);
-
-}
-
+// Clean if there was an m2ts session
 void m2ts_clean(M2TsData *m2tsd)
 {
     if (m2tsd->m2ts_ntitles) {
@@ -705,21 +751,31 @@ void m2ts_clean(M2TsData *m2tsd)
             free(m2tsd->m2ts_path[i]);
             free(m2tsd->m2ts_title[i]);
         }
-        free(m2tsd->m2ts_path);
-        free(m2tsd->m2ts_title);
-        m2tsd->m2ts_path = NULL;
-        m2tsd->m2ts_title = NULL;      
     }
+
+    if (m2tsd->m2ts_path != NULL) {
+        free(m2tsd->m2ts_path);
+        m2tsd->m2ts_path = NULL;
+    }
+
+    if (m2tsd->m2ts_title != NULL) {
+        free(m2tsd->m2ts_title);
+        m2tsd->m2ts_title = NULL;
+    }
+
     m2tsd->m2ts_ntitles = 0;
+    m2tsd->pl = NULL;
     m2tsd->m2ts_mintime = M2TS_MIN_TIME;
 }
 
-void m2ts_init(M2TsData *data)
+// Initialize an m2ts session
+void m2ts_init(M2TsData *data, Playlist *pl)
 {
     data->m2ts_path  = malloc(sizeof(char *)*M2TS_MAX_TITLES);
     data->m2ts_title = malloc(sizeof(char *)*M2TS_MAX_TITLES);
     data->m2ts_mintime = M2TS_MIN_TIME;
     data->m2ts_ntitles = 0;
+    data->pl = pl;
 }
 
 // Plotting aid in doEnvironment()

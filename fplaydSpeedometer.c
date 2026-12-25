@@ -447,7 +447,7 @@ int scandirs(Playlist *plist)
         stat(q_path, &stats);
 
         // Filter out excessive blu-ray meta files.
-        if (p != NULL && !strncmp(p, "m2ts", 4) && stats.st_size < M2TS_MIN_SIZE) {
+        if (p != NULL && !strncasecmp(p, "m2ts", 4) && stats.st_size < M2TS_MIN_SIZE) {
             continue;
         }
 
@@ -1143,11 +1143,15 @@ static int decoder_thread(void *arg)
     AVFrame *vframe = NULL;
 
     job->ps.run = 0;
-    audio.is_iso = job->is_iso = job->is_ifo = 0;
+    audio.is_iso = job->is_iso = job->is_ifo = job->is_m2ts = 0;
 
-    // DVD (ISO) videos have their own file path
     size_t len = strlen(job->filename);
 
+    if (len >= 5 && !strcasecmp(job->filename + len - 5, ".m2ts")) {
+        job->is_m2ts = 1;
+    }
+
+    // DVD (ISO) videos have their own file path
     if ((len >= 4 && strcasecmp(job->filename + len - 4, ".iso") == 0)
         || strcmp(job->filename, "VIDEO_TS.IFO") == 0)
     {
@@ -1192,8 +1196,37 @@ static int decoder_thread(void *arg)
         g_fmt_ctx = fmt;
 
     /* --- Audio setup --- */
-    audio_stream = av_find_best_stream(
-        fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    int best_channels = -1;
+    int64_t best_bitrate = -1;
+
+    for (unsigned int i = 0; i < fmt->nb_streams; i++) {
+        AVStream *st = fmt->streams[i];
+        if (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+
+        // 1. If the file has language metadata (e.g., MKV/MP4), select English directly.
+        AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
+        if (lang && (strcmp(lang->value, "eng") == 0 || strcmp(lang->value, "en") == 0)) {
+            audio_stream = (int)i;
+            break;
+        }
+
+        // 2. For .m2ts (which lacks language tags): select the one with the most channels, followed by the highest bitrate
+        int channels = st->codecpar->ch_layout.nb_channels;
+        int64_t bitrate = st->codecpar->bit_rate;
+
+        if (audio_stream < 0 || channels > best_channels ||
+           (channels == best_channels && bitrate > best_bitrate)) {
+            best_channels = channels;
+            best_bitrate = bitrate;
+            audio_stream = (int)i;
+        }
+    }
+
+    // Fallback if nothing was found in the loop
+    if (audio_stream < 0) {
+        audio_stream = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    }
 
     if (audio_stream < 0)
         goto cleanup;
@@ -1720,6 +1753,26 @@ static int dvd_control(const int cmd, DecoderJob *job)
     return handled;
 }
 
+static void seek_sec_in_stream(DecoderJob *job, int seek_target_seconds)
+{
+
+    // Ignore new hops if the decoder is still processing the previous one
+    if (SDL_AtomicGet(&job->seek_requested) == 0)
+    {
+        double target_secs = seek_target_seconds;
+
+        // Ensure that we never attempt to jump to a negative point in time.
+        if (target_secs < 0.0) {
+            target_secs = 0.0;
+        }
+
+        // Convert to milliseconds and trigger the decoding thread atomically
+        int target_ms = (int)(target_secs * 1000.0);
+        SDL_AtomicSet(&job->seek_target_ms, target_ms);
+        SDL_AtomicSet(&job->seek_requested, 1);
+    }
+}
+
 // To be instaniated by main application
 int control_thread(void *arg)
 {
@@ -1764,7 +1817,6 @@ int control_thread(void *arg)
                     break;
 
                 case CMD_PLAYSEL:
-
                     if (dvd_control(cmd, job)) break;
 
                     if (playlist->paused)
@@ -1791,21 +1843,7 @@ int control_thread(void *arg)
 
                     if (SDL_AtomicGet(&playlist->active) && job != NULL)
                     {
-                        // Ignore new hops if the decoder is still processing the previous one
-                        if (SDL_AtomicGet(&job->seek_requested) == 0)
-                        {
-                            double target_secs = seek_target_seconds;
-
-                            // Ensure that we never attempt to jump to a negative point in time.
-                            if (target_secs < 0.0) {
-                                target_secs = 0.0;
-                            }
-
-                            // Convert to milliseconds and trigger the decoding thread atomically
-                            int target_ms = (int)(target_secs * 1000.0);
-                            SDL_AtomicSet(&job->seek_target_ms, target_ms);
-                            SDL_AtomicSet(&job->seek_requested, 1);
-                        }
+                        seek_sec_in_stream(job,seek_target_seconds);
                     }
                     break;
 
@@ -1834,8 +1872,16 @@ int control_thread(void *arg)
 
 
                 case CMD_NEXT:
-
                     if (dvd_control(cmd, job)) break;
+
+                    if (SDL_AtomicGet(&playlist->active) && job != NULL) {
+                        if (job->is_m2ts) {
+                            if (playlist->num_ticks >0 && playlist->tick_indx+1 <= playlist->num_ticks) {
+                                seek_sec_in_stream(job, playlist->ticks[playlist->tick_indx++]);
+                            }
+                            break;
+                        }
+                    }
 
                     playlist->index = (playlist->index + 1) % playlist->count;
 
@@ -1851,6 +1897,15 @@ int control_thread(void *arg)
                 case CMD_PREVIOUS:
 
                     if (dvd_control(cmd, job)) break;
+
+                    if (SDL_AtomicGet(&playlist->active) && job != NULL) {
+                        if (job->is_m2ts) {
+                            if (playlist->num_ticks >0 && playlist->tick_indx >0) {
+                                seek_sec_in_stream(job, playlist->ticks[--playlist->tick_indx]);
+                            }
+                            break;
+                        }
+                    }
 
                     playlist->index = (playlist->index - 1 + playlist->count)
                             % playlist->count;

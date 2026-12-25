@@ -68,7 +68,7 @@
 // m2ts/Blu-ray
 #define M2TS_MAX_TITLES 8
 #define M2TS_MIN_TIME 60
-#define M2TS_MIN_SIZE 30000000
+#define M2TS_MIN_SIZE 120000000
 
 // R/W NMEA data
 #define RMAX_FILENAME 256
@@ -380,6 +380,7 @@ typedef struct {
     char **m2ts_title;
     int m2ts_ntitles;
     int m2ts_mintime;
+    Playlist *pl;
 } M2TsData;
 
 extern int scan_directory(const char *base_path, CoverList *list);
@@ -398,8 +399,8 @@ extern float to_degrees(float radians);
 extern float normalize_degrees(float deg);
 extern Vector2D nav_to_vector(float course_deg, float speed);
 extern char *scan_directorys(const int indx, const char *base_path);
-extern int get_m2ts_title(char *m2ts_root, M2TsData *m2tsd);
-extern void m2ts_init(M2TsData *data);
+extern int get_m2ts_title(const char *m2ts_root, M2TsData *m2tsd);
+extern void m2ts_init(M2TsData *data, Playlist *pl);
 extern void m2ts_clean(M2TsData *m2tsd);
 
 extern void draw_textc(SDL_Renderer *r, TTF_Font *font, const char *txt,
