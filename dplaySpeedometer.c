@@ -112,10 +112,12 @@ static void dvd_cleanup(DecoderJob *job)
      * The playlist is still active ready for the next entry (if any)
      * so we have to clean it here.
      */
-    memset(job->playlist->album, 0, sizeof(job->playlist->album));
-    memset(job->playlist->duration, 0, sizeof(job->playlist->duration));
-    memset(job->playlist->ticks, 0, sizeof(job->playlist->ticks));
-    job->playlist->num_ticks = 0;
+    if (job->playlist != NULL) {
+        memset(job->playlist->album, 0, sizeof(job->playlist->album));
+        memset(job->playlist->duration, 0, sizeof(job->playlist->duration));
+        memset(job->playlist->ticks, 0, sizeof(job->playlist->ticks));
+        job->playlist->num_ticks = 0;
+    }
 
     /*
      * These synchronization objects are created by dvd_init().

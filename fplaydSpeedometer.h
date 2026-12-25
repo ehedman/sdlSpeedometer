@@ -21,6 +21,8 @@
 
 #define MT_TXT_SIZE     80
 
+#define MAX_PL_FILES    160
+
 /* -------------------------------------------------- */
 /* Commands                                           */
 /* -------------------------------------------------- */
@@ -90,7 +92,7 @@ typedef struct
     int index;
     SDL_atomic_t active;
     int paused;
-    int track_no[80];
+    int track_no[MAX_PL_FILES];
     int s_duration;
     char **files;
     char **titles;

@@ -383,6 +383,7 @@ int scandirs(Playlist *plist)
     tmeta.seq_track_no = 1;
 
     struct stat stats;
+    struct dirent *entry;
 
     DIR *dir;
 
@@ -392,8 +393,6 @@ int scandirs(Playlist *plist)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia(scandirs): Could not open \"%s\": %s", plist->path, SDL_GetError());
         return -1;
     }
-
-    struct dirent *entry;
 
     int artFound = 0;
 
@@ -501,11 +500,15 @@ int scandirs(Playlist *plist)
             goto cleanup;
         }
 
-        plist->count++;
+        if (plist->count++ >= MAX_PL_FILES)
+            break;
     }
 
     closedir(dir);
     dir = NULL;
+
+    if (plist->count <1)
+        goto cleanup;
 
 /* ------------------------------------- */
 /*            Sorting section            */
