@@ -388,7 +388,9 @@ int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *job, int win_w, int win_h)
     fmt_ctx->probesize = 256 * 1024;
     fmt_ctx->max_analyze_duration = 250000;
 
-    if (avformat_open_input(&fmt_ctx, NULL, NULL, NULL) < 0) {
+    const AVInputFormat *fmt = av_find_input_format("mpeg");
+
+    if (avformat_open_input(&fmt_ctx, NULL, fmt, NULL) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD MENU: Failed to open avformat_open_input");
         goto clean;
     }

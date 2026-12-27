@@ -281,6 +281,41 @@ static void silent_dvdnav_log(void *priv, dvdnav_logger_level_t level,
     (void)args;
 }
 
+// Check that the DVD Menu system has selected the main movie
+static int check_chapter_lenght(DecoderJob *job, int title)
+{
+    int num_titles = 0;
+    dvdnav_get_number_of_titles(job->ps.dvd_ctx.nav, &num_titles);
+
+    //printf("Current title=%d/Chapter=%d\n", job->ps.dvd_ctx.current_title, job->ps.dvd_ctx.current_chapter);
+
+    uint64_t longest_duration = 0;
+    uint64_t selected_duration = -1;
+    for (int t = 1; t <= num_titles; t++) {
+        uint64_t t_dur = 0;
+
+        uint64_t *t_times = NULL;
+
+        int t_chapters = dvdnav_describe_title_chapters(job->ps.dvd_ctx.nav, t, &t_times, &t_dur);
+        if (t_times) free(t_times);
+
+        // printf("Scanning Title %d: %d chapter, %d sec\n", t, t_chapters, (int)(t_dur / KHZ90));
+        if (t == job->ps.dvd_ctx.current_title && t_chapters == job->ps.dvd_ctx.current_chapter) {
+            //printf("selected chapter time is %d sec\n", (int)(t_dur / KHZ90));
+            selected_duration = t_dur;
+        }
+
+        if (t_dur > longest_duration) {
+            longest_duration = t_dur;
+        }
+    }
+
+    if (selected_duration != -1 && selected_duration < longest_duration)
+        return 1;
+
+    return 0;
+
+}
 // Public function
 int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
 {
@@ -298,10 +333,12 @@ int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle)
         if (dvdnav_title_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title) != DVDNAV_STATUS_OK) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia) DVD NAV: Menu Failed to hanlde chapter %d", job->ps.dvd_ctx.current_title);
         } else {
-            dvdnav_part_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title, job->ps.dvd_ctx.current_chapter);
-            return 0;
+            if (!check_chapter_lenght(job, title)) {
+                dvdnav_part_play(job->ps.dvd_ctx.nav, job->ps.dvd_ctx.current_title, job->ps.dvd_ctx.current_chapter);
+                return 0;
+            }
         }
-        // Fall through and take the longest chapter
+        // Fall through and take the longest chapter if the DVD Menu system failed or made a bad selection
     }
 
     // If title <= 0 (or if we want to find the main movie): locate the title with the longest runtime
