@@ -2685,6 +2685,7 @@ static int doMedia(sdl2_app *sdlApp)
     int running;
     int dragging;
     int newDir;
+    int newDirBack;
 
     dragging = newDir = 0;
     running = 1;
@@ -2727,7 +2728,8 @@ static int doMedia(sdl2_app *sdlApp)
     const SDL_Color color_red     = {255,0,0,255};
 
     char path[PATH_MAX];
-    
+  
+    SDL_Texture *dvd_texture = NULL;
     SDL_Texture* DefAlbumArt = NULL;
     SDL_Texture* albumArt = NULL;
     snprintf(path, sizeof(path)-1, "%s/%s%s", curDir, IMAGE_PATH, DEF_ACOVER);
@@ -2740,6 +2742,13 @@ static int doMedia(sdl2_app *sdlApp)
 
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+
+    M2TsData m2tsd;
+    memset(&m2tsd, 0, sizeof(m2tsd));
+
+    char m2ts_root[RMAX_FILENAME] = { '\0' };
+
+    int is_bd = 0;
 
     while (running)
     {
@@ -2781,8 +2790,10 @@ static int doMedia(sdl2_app *sdlApp)
 
         SDL_UnlockMutex(sdlApp->conf->nm_mutex);
 
-         while(SDL_PollEvent(&e)) {
+        newDirBack = 0;
 
+         while(SDL_PollEvent(&e))
+        {
             SDL_Point p;
 
             if (sdlApp->conf->aeq.is_present && aeq_enabled && e.type != SDL_QUIT) {
@@ -2852,22 +2863,44 @@ static int doMedia(sdl2_app *sdlApp)
                 }
                 if (SDL_PointInRect(&p, &playR)) {
                     command_push(CMD_PLAY);
+                    apause = 0;
                 }
                 if (SDL_PointInRect(&p, &pauseR)) {
-                    if ((apause = ! apause))
+                    if ((apause = ! apause)) {
+                        fullScr_t = fullScr = 0;
                         command_push(CMD_PAUSE);
+                    }
                     else {
                         command_push(CMD_PLAY);
                     }
                 }
                 if (SDL_PointInRect(&p, &stopR)) {
-                    fullScr_t = fullScr = 0;
+                    apause = fullScr_t = fullScr = 0;
+                    command_push(CMD_STOP); SDL_Delay(500); command_push(CMD_STOP);
+                    if (albumArt) {
+                        SDL_DestroyTexture(albumArt);
+                        albumArt = NULL;
+                    }
+                    freeEmbeddedArt();
+                    if (dvd_texture) {
+                        SDL_DestroyTexture(dvd_texture);
+                        dvd_texture = NULL;
+                    }
+                }
+                if (SDL_PointInRect(&p, &mquitR)) {
+                    apause = fullScr_t = fullScr = 0;
                     command_push(CMD_STOP);
                     if (albumArt) {
                         SDL_DestroyTexture(albumArt);
                         albumArt = NULL;
                     }
                     freeEmbeddedArt();
+                    if (dvd_texture) {
+                        SDL_DestroyTexture(dvd_texture);
+                        dvd_texture = NULL;
+                    }
+                    running=0;
+                    break;
                 }
                 if (SDL_PointInRect(&p, &nextR)) {
                     command_push(CMD_NEXT);
@@ -2887,7 +2920,8 @@ static int doMedia(sdl2_app *sdlApp)
                     break;
                 }
                 if (SDL_PointInRect(&p, &arttBoxR) && media_is_video()) {
-                    fullScr = !fullScr;
+                    if (!apause)
+                        fullScr = !fullScr;
                 }
                 if (SDL_PointInRect(&p, &videoBarR) && fullScr) {
                    fullScr_t = fullScr_tm;
@@ -2936,10 +2970,7 @@ static int doMedia(sdl2_app *sdlApp)
                 if (SDL_PointInRect(&p, &mutebarR)) {
                     sdlApp->conf->udata->mute = (muted = ! muted);
                 }
-                if (SDL_PointInRect(&p, &mquitR)) {
-                    running=0;
-                    break;
-                }
+
                 // Clicking the scroll buttons
                 if (SDL_PointInRect(&p, &scrl_up_rect) && !fullScr) {
                     if (scrl_offset > 0) scrl_offset--;
@@ -2963,10 +2994,13 @@ static int doMedia(sdl2_app *sdlApp)
                         command_push(CMD_STOP);
                         if (left_dirs_indx > 0) --left_dirs_indx;
                         newDir = 1;
+                        newDirBack= 1;
+                        apause = 0;
                     }
                 }
 
-                if (!fullScr) {
+                if (!fullScr)
+                {
                     // Click on a file name in the list.
                     for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++) {
                         if (SDL_PointInRect(&p, &file_click_areas[i])) {
@@ -2988,6 +3022,7 @@ static int doMedia(sdl2_app *sdlApp)
                                 fullScr_t = fullScr = 0;
                                 command_push(CMD_STOP);
                                 command_push(CMD_PLAYSEL);
+                                p.x = p.y = 0;
                             }
                         }
                     }
@@ -3007,7 +3042,7 @@ static int doMedia(sdl2_app *sdlApp)
         if (!running) break;
 
         if (sdlApp->conf->klicked_media_path != NULL) {
-            strncpy(folder_path, sdlApp->conf->klicked_media_path, RMAX_FILENAME);
+            strncpy(folder_path, sdlApp->conf->klicked_media_path, sizeof(folder_path));
             strncat(folder_path, "/", sizeof(folder_path)-1);
             sdlApp->conf->klicked_media_path = NULL;
             command_push(CMD_PLAY);
@@ -3018,6 +3053,7 @@ static int doMedia(sdl2_app *sdlApp)
 
         if (newDir == 1) {
             aeq_enabled = 0;
+            apause = 0;
 
             SDL_Delay(40);
 
@@ -3026,9 +3062,46 @@ static int doMedia(sdl2_app *sdlApp)
                 albumArt = NULL;
             }
 
+            if (dvd_texture) {
+                SDL_DestroyTexture(dvd_texture);
+                dvd_texture = NULL;
+            }
+
             freeEmbeddedArt();
 
             doVaClean(sdlApp);
+            m2ts_clean(&m2tsd);
+            is_bd = 0;
+
+            char bd_disc_path[PATH_MAX] = { '\0' };
+
+            // Check if we are moving inside a BDMV/STREAM  path
+            if (newDirBack) {
+                strncpy(bd_disc_path, folder_path, strlen(folder_path)-1);
+                    char *p = strrchr(bd_disc_path, '/');
+                    if (p != NULL) {
+                        *p = '\0';
+                        if (!strncmp(++p, "BDMV", 4)) {
+                             p = strrchr(bd_disc_path, '/');
+                             if (p != NULL) {
+                                *p = '\0';
+                                if (!stat(bd_disc_path, &stats)) {
+                                    snprintf(folder_path, sizeof(folder_path), "%s/", bd_disc_path);
+                                }
+                            }
+                        }
+                    }
+                    m2ts_root[0] = '\0';
+            } else {
+                snprintf(bd_disc_path, sizeof(bd_disc_path), "%sBDMV/", folder_path);
+                if (!stat(bd_disc_path, &stats)) {
+                    snprintf(bd_disc_path, sizeof(bd_disc_path), "%sBDMV/STREAM/", folder_path);
+                    if (!stat(bd_disc_path, &stats)) {
+                        strncpy(m2ts_root, folder_path, sizeof(m2ts_root));
+                        strncpy(folder_path, bd_disc_path, sizeof(folder_path));
+                    }
+                }
+            }
 
             scrl_offset = left_dirs[left_dirs_indx];
             sdlApp->conf->playlist.path = folder_path;
@@ -3041,6 +3114,7 @@ static int doMedia(sdl2_app *sdlApp)
                 running = 0;
                 continue;
             }
+
 #if 0
             // Print all saved filenames
             printf("Found in new dir %zu files:\n", playlist.count);
@@ -3090,6 +3164,98 @@ static int doMedia(sdl2_app *sdlApp)
 
             if (fullScr && fullScr_t) {
                 SDL_RenderCopyEx(sdlApp->renderer, nfscrBar, NULL, &nfscrBarR, 0, NULL, SDL_FLIP_NONE);
+            }
+        }
+
+        // We are asked to go into DVD Menu Mode?
+        if (media_is_iso() && g_current_job != NULL && SDL_AtomicGet(&g_current_job->ps.is_in_menu))
+        {
+            int rval = do_dvd_menu(sdlApp->renderer, g_current_job, w, h);
+            if (!rval) {
+                command_push(CMD_PLAY); // Play the selected chapter now
+            }
+            SDL_AtomicSet(&g_current_job->ps.is_in_menu, 0);
+        }
+
+        if (media_is_iso() && g_current_job != NULL && g_current_job->ps.v_ctx != NULL
+             && !SDL_AtomicGet(&g_current_job->ps.is_in_menu))
+        {
+            // Create the texture as soon as the decoder has opened the video stream
+            if (dvd_texture == NULL && g_current_job->ps.v_ctx != NULL &&
+                g_current_job->ps.v_ctx->width > 0 && g_current_job->ps.v_ctx->height > 0)
+            {
+                dvd_texture = SDL_CreateTexture(sdlApp->renderer, SDL_PIXELFORMAT_YV12,
+                    SDL_TEXTUREACCESS_STREAMING, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
+                if (!media_is_iso()) apause = 1; // Await CMD_PLAY
+                g_current_job->ps.first_frame_drawn = 0;
+            }
+
+            if (dvd_texture != NULL)
+            {
+                // Only pick new squares from the queue if we are NOT paused!
+                if (!g_current_job->ps.paused)
+                {
+                    // Check if there is a finished frame in the queue
+                    SDL_LockMutex(g_current_job->ps.v_mutex);
+                    int has_frame = (g_current_job->ps.v_size > 0);
+                    SDL_UnlockMutex(g_current_job->ps.v_mutex);
+
+                    if (has_frame)
+                    {
+                        VideoPicture *vp = &g_current_job->ps.v_queue[g_current_job->ps.v_rindex];
+
+                        int action = 1; // Draw and remove, 0 = wait (leave as is), -1 = discard (left behind)
+
+                        // Lip-sync: Compare the frame's PTS against the audio clock
+                        if (g_current_job->ps.a_ctx && g_current_job->ps.bytes_per_sec > 0)
+                        {
+                            double a_clk = get_dvd_audio_clock(g_current_job);
+
+                            if (a_clk > 0.001) {
+                                SDL_LockMutex(g_current_job->ps.audio_mutex);
+                                double video_delay = g_current_job->ps.video_sync_offset;
+                                SDL_UnlockMutex(g_current_job->ps.audio_mutex);
+
+                                double diff = vp->pts - a_clk + video_delay;
+
+                                if (diff > 0.008) {
+                                    action = 0;       // Video comes before sound: leave the box in the queue until the next round
+                                } else if (diff < -0.10 && diff > -0.50) {
+                                    action = -1;      // The video is behind the audio: discard the frame without rendering it
+                                }
+                            }
+                        }
+
+                        if (action == 1) {
+
+                          SDL_UpdateYUVTexture(dvd_texture, NULL,
+                                vp->yuv_frame->data[0], vp->yuv_frame->linesize[0],
+                                vp->yuv_frame->data[1], vp->yuv_frame->linesize[1],
+                                vp->yuv_frame->data[2], vp->yuv_frame->linesize[2]);
+                                g_current_job->ps.first_frame_drawn = 1;
+                        }
+
+                        // Remove the box from the queue ONLY if it was drawn (1) or discarded (-1)
+                        if (action != 0) {
+                            SDL_LockMutex(g_current_job->ps.v_mutex);
+                            av_frame_unref(vp->yuv_frame);
+                            g_current_job->ps.v_rindex = (g_current_job->ps.v_rindex + 1) % VIDEO_QUEUE_SIZE;
+                            g_current_job->ps.v_size--;
+                            SDL_CondSignal(g_current_job->ps.v_cond);
+                            SDL_UnlockMutex(g_current_job->ps.v_mutex);
+                        }
+                    }
+
+                    SDL_Rect vb = fullScr == 1 ? videoBarR : arttBoxR;
+
+                    SDL_SetRenderDrawColor(sdlApp->renderer, 0, 0, 0, 255);
+                    SDL_RenderFillRect(sdlApp->renderer, &vb);
+
+                    if (g_current_job->ps.first_frame_drawn) {
+                        SDL_Rect dst = calculate_aspect_rect(vb, g_current_job->ps.v_ctx->width, g_current_job->ps.v_ctx->height);
+                        SDL_RenderCopy(sdlApp->renderer, dvd_texture, NULL, &dst);
+                    }
+                }
             }
         }
 
@@ -3154,20 +3320,76 @@ static int doMedia(sdl2_app *sdlApp)
 
         static int last_item_y;
         const int irow_height = 26;
+
+        char fb_disc_name[PATH_MAX] = { '\0' };
+
+        if (sdlApp->conf->playlist.apath != NULL) {
+            strncpy(fb_disc_name, sdlApp->conf->playlist.apath, strlen(sdlApp->conf->playlist.apath)-1);
+
+            char *ptr = strrchr(fb_disc_name, '/');
+            if (ptr) {
+                *ptr = '\0';
+                snprintf(fb_disc_name, 38, "%s", basename(fb_disc_name));
+            } else fb_disc_name[0] = '\0';
+        }
+
         if (scrl_offset >= sdlApp->conf->playlist.count) {scrl_offset = 0;}
 
-        if (!fullScr) {
+        if (!fullScr)
+        {
+            if (!is_bd)
+            {   // Initialize an m2ts session
+                char *p = strrchr(sdlApp->conf->playlist.files[scrl_offset], '.');
+                if (p != NULL && !strcasecmp(++p, "m2ts"))
+                { 
+                    m2ts_init(&m2tsd, &sdlApp->conf->playlist);
+
+                    if ((m2tsd.m2ts_ntitles = get_m2ts_title(m2ts_root, &m2tsd)) >0 ) {
+                        is_bd = 1;
+                    } else {
+                        is_bd = 0;
+                        m2ts_clean(&m2tsd);
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                            "(doMedia) Could not initiate m2ts playback: %s", sdlApp->conf->playlist.files[scrl_offset]);
+                    }
+                }
+            }
+
+            int row_cnt = 0;
 
             // Draw the clickable file selector
             for (int i = 0; i < MVISIBLE_FILES && (i + scrl_offset) < sdlApp->conf->playlist.count; i++)
             {
-                int item_y = 40 + (i * irow_height);
+                int item_y = 40 + (row_cnt++ * irow_height);
                 sliderR.h = item_y - 16;
                 // Save clickable area for the file
                 file_click_areas[i].x = 50;
                 file_click_areas[i].y = last_item_y = item_y;
                 file_click_areas[i].w = 400;
                 file_click_areas[i].h = 24;
+
+                // Do not include VTS_. That is the task of the DVD menu.
+                if (!strncmp(sdlApp->conf->playlist.files[i + scrl_offset], "VTS_", 4))
+                    continue;
+
+                int bd_title_not_found = 1;
+
+                if (is_bd)
+                {   // Check if this m2ts file from the list actually match the ones we want
+                    for (int j = 0; j < m2tsd.m2ts_ntitles; j++)
+                    {
+                        char *ptr = strrchr(m2tsd.m2ts_path[j], '/');
+                        ptr++;
+                        if (!strcmp(ptr, sdlApp->conf->playlist.files[i + scrl_offset])) {
+                            bd_title_not_found = 0; break;
+                        }
+                    }
+
+                    if (bd_title_not_found) {
+                        row_cnt--;
+                        continue;
+                    }
+                }
 
                 // Highlight the row faintly to indicate that it is interactive.
                 SDL_SetRenderDrawColor(sdlApp->renderer, 45, 45, 45, 255);
@@ -3206,24 +3428,36 @@ static int doMedia(sdl2_app *sdlApp)
                     char *p = strrchr(filenm, '.');
                     if (p != NULL) {*p = '\0';}
 
-                    // Remove any leading track numbers
-                        display_name = filenm;
-                    if (isdigit((unsigned char)filenm[0])) {
-                        int dummy_index;
-                        int bytes_read = 0;
-                        // %d reads the numbers, %n counts the total number of bytes read,
-                        // and " " (the space) matches whitespace following the number
-                        if (sscanf(filenm, "%d %n", &dummy_index, &bytes_read) >= 1) {
-                            display_name = filenm + bytes_read;
+                    {
+                        // Remove any leading track numbers
+                            display_name = filenm;
+                        if (isdigit((unsigned char)filenm[0])) {
+                            int dummy_index;
+                            int bytes_read = 0;
+                            // %d reads the numbers, %n counts the total number of bytes read,
+                            // and " " (the space) matches whitespace following the number
+                            if (sscanf(filenm, "%d %n", &dummy_index, &bytes_read) >= 1) {
+                                display_name = filenm + bytes_read;
+                            }
                         }
                     }
                 } else display_name = title;
+
+                if (strlen(display_name) && !strncmp(display_name, "VIDEO_TS", 8) && fb_disc_name[0] != 0)
+                {
+                    display_name = fb_disc_name;
+                }
+
+                if (is_bd && m2tsd.m2ts_title != NULL && row_cnt-1 < m2tsd.m2ts_ntitles) {
+                    if (strlen(m2tsd.m2ts_title[row_cnt-1])) display_name = m2tsd.m2ts_title[row_cnt-1];
+                }
 
                 draw_textc(sdlApp->renderer, fontMsg, display_name, 55, item_y + 2, 0, color);
             }
 
             // Slider background
-            if (sdlApp->conf->playlist.count >  MVISIBLE_FILES) {
+            if ((sdlApp->conf->playlist.count >  MVISIBLE_FILES) && !is_bd)
+            {
                 SDL_SetRenderDrawColor(sdlApp->renderer, dragging == 0?80:130, dragging == 0?80:130, dragging == 0?80:130, 255);
                 SDL_RenderFillRect(sdlApp->renderer, &sliderR);
 
@@ -3249,6 +3483,9 @@ static int doMedia(sdl2_app *sdlApp)
         static Uint64 paused_total_ms;
         static int player_paused;
         static int pgIndx;
+
+        int indx = 0;
+        const int incr=20;
 
         if (!fullScr)
         {
@@ -3282,7 +3519,7 @@ static int doMedia(sdl2_app *sdlApp)
                     pause_start_ms = 0;
                 }
 
-                int indx = last_item_y+irow_height+10; const int incr=20;
+                indx = last_item_y+irow_height+10;
 
                 if (get_audio_clock() > 0.2f)   // Show meta data only when playing something
                 {
@@ -3330,6 +3567,13 @@ static int doMedia(sdl2_app *sdlApp)
             SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
         }
 
+        // Show DVD Album Title
+        if (media_is_iso() && !fullScr && g_current_job->ps.first_frame_drawn && !aeq_enabled) {
+            if (strlen(sdlApp->conf->playlist.album)) {
+                draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.album, 60, indx, 0, color_black);
+            }
+        }
+
         // Show search button only on media root level
         if (in_root_path && !aeq_enabled && !fullScr) {
             searchButton = 1;
@@ -3344,7 +3588,7 @@ static int doMedia(sdl2_app *sdlApp)
         }
 
         // Show album art from file or embedded in the media file itself
-        if (!fullScr && !media_is_video())
+        if ((!fullScr && !media_is_video()) || apause)
         {
             if (albumArt != NULL) {
 
@@ -3359,7 +3603,6 @@ static int doMedia(sdl2_app *sdlApp)
         // Show the progress bar
         if (strnlen(sdlApp->conf->playlist.duration, 40) && fullScr_t && SDL_AtomicGet(&sdlApp->conf->playlist.active) && !aeq_enabled)
         {
-        
             current_position = player_get_cur_pos_sec();
 
             draw_textc(sdlApp->renderer, fontMsg, sdlApp->conf->playlist.duration, 60, pgBarR.y+6, 0, color_white);
@@ -3370,7 +3613,7 @@ static int doMedia(sdl2_app *sdlApp)
             draw_textc(sdlApp->renderer, fontMsg, buf, pgBarR.x+pgBarR.w+10, pgBarR.y+6, 0, color_white);
 
             if (strlen(sdlApp->conf->playlist.duration)) {
-                draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, current_position, sdlApp->conf->playlist.s_duration);
+                draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, current_position, &sdlApp->conf->playlist);
             }
         }
 
@@ -3386,7 +3629,7 @@ static int doMedia(sdl2_app *sdlApp)
             draw_textc(sdlApp->renderer, fontWar, msg_dbt, dbtR.x, dbtR.y, 0, color_red);
         }
 
-        if ( fullScr_t <= 0 && showNavbox && media_is_video()) {
+        if (fullScr_t <= 0 && showNavbox && media_is_video()) {
             int y = navBoxR.y;
             int oy = y;
             int oh = navBoxR.h;
@@ -3434,8 +3677,19 @@ static int doMedia(sdl2_app *sdlApp)
             sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
         }
 
-        if (vr.texture == NULL) 
-            SDL_Delay(60);
+        // React to an EOF for ISO
+        if( media_is_iso() && sdlApp->conf->playlist.s_duration) {
+            if (player_get_cur_pos_sec()+1 >= sdlApp->conf->playlist.s_duration) {
+                fullScr_t = fullScr = 0;
+                command_push(CMD_STOP); SDL_Delay(500); command_push(CMD_STOP);
+                sdlApp->conf->playlist.duration[0] = '\0';
+                sdlApp->conf->playlist.s_duration = 0;
+            }
+        }
+
+        if (vr.texture == NULL && dvd_texture == NULL)
+            SDL_Delay(100);
+        else SDL_Delay(2);
     }
 
     int retry =(WATCHDOG_INTERVAL_MS/1000)+1;  // Force a watchdog time-out
@@ -3448,7 +3702,9 @@ static int doMedia(sdl2_app *sdlApp)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "doMedia: STOP failed"); 
     }
 
+    m2ts_clean(&m2tsd);
     doVaClean(sdlApp);
+
     freeEmbeddedArt();
 
     sdlApp->conf->udata->mute = 0;
@@ -3479,6 +3735,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(albumArt);
     SDL_DestroyTexture(DefAlbumArt);
     SDL_DestroyTexture(textBox);
+    SDL_DestroyTexture(dvd_texture);
 
     sdlApp->conf->muted = wasMuted;
 
@@ -3594,7 +3851,7 @@ static int doMediaByCover(sdl2_app *sdlApp)
                     break;
                 }
 
-                // 1. WHEN THE USER PRESSES DOWN (Mouse or touchscreen)
+                // WHEN THE USER PRESSES DOWN (Mouse or touchscreen)
                 if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_FINGERDOWN) {
                     if (e.type == SDL_FINGERDOWN) {
                         p.x = (int)(e.tfinger.x * w);
@@ -4008,7 +4265,7 @@ static int doCompass(sdl2_app *sdlApp)
                 }
                 if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer && has_mediap) {
                         if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
-                       // if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
+                        //if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
                         doBreak = 1;
                         break;
                     }
@@ -4199,7 +4456,7 @@ static int doCompass(sdl2_app *sdlApp)
         SDL_RenderCopyEx(sdlApp->renderer, recordBar, NULL, &recordbarR, 0, NULL, SDL_FLIP_NONE);
         SDL_RenderCopyEx(sdlApp->renderer, i3dBar, NULL, &i3dbarR, 0, NULL, SDL_FLIP_NONE);
 
-        if (sdlApp->conf->snd_showMixer && has_mediap) {
+        if (sdlApp->conf->snd_showMixer  && has_mediap) {
             SDL_RenderCopyEx(sdlApp->renderer, mediaBar, NULL, &mediaBarR, 0, NULL, SDL_FLIP_NONE);
         }
 
@@ -5317,7 +5574,7 @@ static int doDepth(sdl2_app *sdlApp)
             SDL_SetRenderDrawColor(sdlApp->renderer, 70, 0, 0, 255);
             SDL_RenderFillRect(sdlApp->renderer, &red);
 
-            // Rita den tonade zonen i 6 steg från redY upp till plot.y
+            // Draw the shaded zone in 6 steps from redY up to plot.y
             int steps = 30;
             float stepHeight = (double)(redY - plot.y) / steps;
 
@@ -5325,7 +5582,7 @@ static int doDepth(sdl2_app *sdlApp)
                 SDL_Rect section;
                 section.x = plot.x;
                 section.w = plot.w;
-                // Vi ritar nerifrån och upp
+                // We draw from the bottom up
                 section.y = redY - (int)((i + 1) * stepHeight);
                 section.h = (int)stepHeight + 1; // +1 for avoiding gaps during rounding
 
@@ -6986,7 +7243,7 @@ static int threadAudio(void *ptr)
     wanted_spec.format = AUDIO_S16SYS;
     wanted_spec.channels = AUDIO_CHANNELS;
     wanted_spec.samples = AUDIO_BUFFER;
-    wanted_spec.callback = HDMI_Capture_Callback;
+    wanted_spec.callback = hdmi_capture_callback;
     wanted_spec.userdata = doRun;
 
     // Open the recording device (Set the second parameter to 1 for Capture)
@@ -7004,7 +7261,7 @@ static int threadAudio(void *ptr)
     SDL_PauseAudioDevice(doRun->conf->deviceId, 0); // Default system sink
 
     // The thread now just needs to "sleep" and stay alive as long as the app is running.
-    // All audio processing takes place asynchronously in HDMI_Capture_Callback!
+    // All audio processing takes place asynchronously in hdmi_capture_callback!
     while (doRun->run) {
         SDL_Delay(100);
     }

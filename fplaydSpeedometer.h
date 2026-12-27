@@ -3,6 +3,7 @@
 
 #include <SDL2/SDL.h>
 #include <libswresample/swresample.h>
+#include "dplayer.h"
 
 #define AUDIO_RATE      44100
 #define AUDIO_CHANNELS  2
@@ -15,6 +16,12 @@
 
 #define IFO_PROVIDER_ID_OFFSET 0x40
 #define IFO_PROVIDER_ID_LEN    32
+
+#define JOB_TICKS_MARKS     100
+
+#define MT_TXT_SIZE     80
+
+#define MAX_PL_FILES    160
 
 /* -------------------------------------------------- */
 /* Commands                                           */
@@ -37,7 +44,9 @@ typedef enum
 /* PCM ringbuffer                                     */
 /* -------------------------------------------------- */
 
+#ifndef VIDEO_QUEUE_SIZE
 #define VIDEO_QUEUE_SIZE 60
+#endif
 
 typedef struct {
     AVFrame *frames[VIDEO_QUEUE_SIZE];
@@ -65,6 +74,7 @@ typedef struct
     double audio_start_sec;
     uint64_t last_callback_ticks;
     int is_video;
+    int is_iso;
     int paused;
     int eof;
     SDL_mutex *mutex;
@@ -72,6 +82,39 @@ typedef struct
     volatile double  cur_pos_sec;
 
 } AudioBuffer;
+
+/* -------------------------------------------------- */
+/* Shared data                                        */
+/* -------------------------------------------------- */
+typedef struct
+{
+    size_t count;
+    int index;
+    SDL_atomic_t active;
+    int paused;
+    int track_no[MAX_PL_FILES];
+    int s_duration;
+    char **files;
+    char **titles;
+    char *path;
+    char *apath;
+    SDL_AudioDeviceID audio_dev;
+    int is_iso;
+    char title[MT_TXT_SIZE];
+    char artist[MT_TXT_SIZE];
+    char album[MT_TXT_SIZE];
+    char album_artist[MT_TXT_SIZE];
+    char genre[MT_TXT_SIZE];
+    char date[MT_TXT_SIZE];
+    char track[MT_TXT_SIZE];
+    char duration[MT_TXT_SIZE];
+    char comment[MT_TXT_SIZE];
+    uint64_t *times;
+    int ticks[MAX_CHAPTERS];
+    int num_ticks;
+    int tick_indx;
+    int search;
+} Playlist;
 
 /* -------------------------------------------------- */
 /* Decoder job                                        */
@@ -90,37 +133,16 @@ typedef struct
     double exact_video_seek_pts;
     int64_t video_frame_count;
     int real_duration_sec;
-    int is_vob;
+    int ticks[JOB_TICKS_MARKS];
+    int num_ticks;
+    int is_iso;
+    int is_ifo;
+    int is_m2ts;
+    PlayerState ps;
+    Playlist *playlist;
 
 } DecoderJob;
 
-/* -------------------------------------------------- */
-/* Shared data                                        */
-/* -------------------------------------------------- */
-typedef struct
-{
-    size_t count;
-    int index;
-    SDL_atomic_t active;
-    int paused;
-    int track_no[80];
-    int s_duration;
-    char **files;
-    char **titles;
-    char *path;
-    char mounted_path[PATH_MAX];
-    char *apath;
-    char title[80];
-    char artist[80];
-    char album[80];
-    char album_artist[80];
-    char genre[80];
-    char date[80];
-    char track[80];
-    char duration[80];
-    char comment[80];
-    int search;
-} Playlist;
 
 typedef struct {
     char *filename;
@@ -182,11 +204,11 @@ extern int control_thread(void *arg);
 extern int command_push(PlayerCommand cmd);
 extern int scandirs(Playlist *plist);
 extern void show_audio_metadata(Playlist *pl);
-extern void HDMI_Capture_Callback(void *userdata, Uint8 *stream, int len);
+extern void hdmi_capture_callback(void *userdata, Uint8 *stream, int len);
 extern RTSPAudioBuffer rtsp_audio;
 extern void player_set_cur_pos_sec(double s);
 extern int player_get_cur_pos_sec(void);
-extern void release_mounted(Playlist *plist);
+extern void player_update_cur_pos_sec(int sec);
 
 extern AVFrame *video_queue_peek(VideoQueue *q);
 extern void video_queue_pop(VideoQueue *q);
@@ -202,5 +224,13 @@ extern SDL_mutex *g_job_mutex;
 extern VideoRenderer vr;
 extern SDL_Texture *getEmbeddedArt(SDL_Renderer *renderer);
 extern void freeEmbeddedArt(void);
+
+extern int media_is_iso(void);
+extern int dvd_decode_thread(DecoderJob *job);
+extern double get_dvd_audio_clock(DecoderJob *job);
+extern PlayerState *g_dvd_audio;
+extern void nav_set_angle(DvdNavCtx *ctx, int angle);
+extern int init_dvd_nav(DecoderJob *job, const char *filename, int title, int angle);
+extern int do_dvd_menu(SDL_Renderer *renderer, DecoderJob *g_current_job, int w, int h);
 
 #endif /* FPLAYSPEEDOMETER_H */
