@@ -10,6 +10,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <poll.h>
 #include <libswscale/swscale.h>
 #include "fplaydSpeedometer.h"
 #include <libbluray/bluray.h>
@@ -789,6 +790,236 @@ float auto_scale(float maxDepth)
         scale += 10;
 
     return scale;
+}
+
+// Abstraction layer to communicate with the NMEA2K Server
+int doJl2k(int action, JL2data *data)
+{
+
+    static const char *JL_IN_FIFO = "/tmp/jl_in_cmd";
+    static const char *JL_OUT_FIFO = "/tmp/jl_out_data";
+    char buffer[128];
+    ssize_t n;
+    int rval = 0;
+    struct stat st;
+
+    if (data->jL_In_PipeFd < 0) {
+        if (mkfifo(JL_IN_FIFO, 0666) < 0 && errno != EEXIST) {
+             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Failed to create fifo %s: %s", JL_IN_FIFO, SDL_GetError());
+            return -1;
+        }
+
+        if (stat(JL_IN_FIFO, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Invalid fifo path %s: %s", JL_IN_FIFO, SDL_GetError());
+            return -1;
+        }
+
+        // O_RDWR ensures that the FIFO does not receive an EOF when no one is writing to it.
+        data->jL_In_PipeFd = open(JL_IN_FIFO, O_RDWR | O_NONBLOCK);
+
+        if (data->jL_In_PipeFd < 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Failed to open fifo %s: %s", JL_IN_FIFO, SDL_GetError());
+            return -1;
+        }
+
+        SDL_Log("(doMedia2k) Command FIFO ready");
+
+    }
+
+    if (data->jL_Out_PipeFd < 0) {
+        if (mkfifo(JL_OUT_FIFO, 0666) < 0 && errno != EEXIST) {
+             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Failed to create fifo %s: %s", JL_OUT_FIFO, SDL_GetError());
+            return -1;
+        }
+
+        if (stat(JL_OUT_FIFO, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Invalid fifo path %s: %s", JL_OUT_FIFO, SDL_GetError());
+            return -1;
+        }
+
+        data->jL_Out_PipeFd = open(JL_OUT_FIFO, O_RDWR | O_NONBLOCK);
+
+        if (data->jL_Out_PipeFd < 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Failed to open fifo %s: %s", JL_OUT_FIFO, SDL_GetError());
+            return -1;
+        }
+
+        SDL_Log("(doMedia2k) Data FIFO ready");
+    }
+
+    if (data->jL_In_PipeFd < 0 || data->jL_Out_PipeFd < 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Failed to manage commands to fifos - not available");
+        return -1;
+    }
+
+    switch (action)
+    {
+        case JL_GETSTATUS: {
+            data->cur_src_type = data->tot_srcs = 0;
+
+            snprintf(buffer, sizeof(buffer), "JL_GETSTATUS\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            if (ret > 0 && (pfd.revents & POLLIN))
+            {
+                memset(buffer, 0, sizeof(buffer));
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >= 10 && !strncmp(buffer, "JL_GETSTATUS=", 13)) {
+
+                if (sscanf(buffer+13, "%x:%u", &data->cur_src_type, &data->cur_src_no) != 2)
+                    data->cur_src_type = data->tot_srcs = 0;
+                }
+            } else data->cur_src_type = data->tot_srcs = 0;
+        }
+        break;
+
+        case JL_PLAY: {
+            snprintf(buffer, sizeof(buffer), "JLPLAY\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+        }
+        break;
+
+        case JL_PAUSE: {
+            snprintf(buffer, sizeof(buffer), "JLPAUSE\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+        }
+        break;
+
+        case JL_STOP: {
+            snprintf(buffer, sizeof(buffer), "JL_STOP\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+        }
+        break;
+
+        case JL_NEXT: {
+            snprintf(buffer, sizeof(buffer), "JL_NEXT\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+        }
+        break;
+
+        case JL_PREV: {
+
+            snprintf(buffer, sizeof(buffer), "JL_PREV\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+        }
+        break;
+
+        case JL_VOL: {
+            snprintf(buffer, sizeof(buffer), "JL_VOL=%d\n", data->vol);
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+        }
+        break;
+
+        case JL_PLAYD: {
+            snprintf(buffer, sizeof(buffer), "JL_PLAYD\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            if (!(ret > 0 && (pfd.revents & POLLIN)))
+                rval = -1;
+        }
+        break;
+
+        case JL_NNAME: {    // Begär node namn
+            snprintf(buffer, sizeof(buffer), "JL_NNAME\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            if (ret > 0 && (pfd.revents & POLLIN)) {
+
+                ssize_t n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+
+                if (n > 10 && !strncmp(buffer, "JL_NNAME=", 9))
+                {
+                    char *ptr = strrchr(buffer, '=');
+                    if (++ptr != NULL && n < sizeof(data->NodeName)-1) {
+                        int i = n-2;
+                        while (buffer[i] == ' ')
+                            buffer[i--] = '\0';
+                        snprintf(data->NodeName, i, "%s", ptr);
+                        rval = 0;
+                    }
+                }
+            } else rval = -1;
+        }
+        break;
+
+        case JL_SRC_COUNT: { // Ask for # srcs
+
+            snprintf(buffer, sizeof(buffer), "JL_SRC_COUNT\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            if (ret > 0 && (pfd.revents & POLLIN))
+            {
+                memset(buffer, 0, sizeof(buffer));
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >= 10 && !strncmp(buffer, "JL_SRC_COUNT=", 13)) {
+                    char *p = strrchr(buffer, '=');
+                    if (p != NULL && isdigit(*++p)) {
+                        data->tot_srcs = atoi(p);
+                    } else data->tot_srcs = 0;
+                }
+            } else data->tot_srcs = 0;
+        }
+        break;
+
+        case JL_SRC: {  // One srcs return
+
+            snprintf(buffer, sizeof(buffer), "JL_SRC=%d\n", data->src);
+            write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            // Vänta på svar utan SDL_Delay (max 1000 ms timeout)
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            if (ret > 0 && (pfd.revents & POLLIN))
+            {
+                memset(buffer, 0, sizeof(buffer));
+                // Tips: I skarp kod bör man läsa i en loop tills '\n' hittas
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer) - 1);
+
+                if (n >= 10 && !strncmp(buffer, "JL_SRC=", 7)) {
+                    char *p = strrchr(buffer, '=');
+                    if (p != NULL && isascii((unsigned char)*++p)) {
+                        buffer[strcspn(buffer, "\r\n")] = '\0'; // Tar säkert bort radbrytning
+                        strncpy(data->src_string, buffer + 7, sizeof(data->src_string) - 1);
+                        data->src_string[sizeof(data->src_string) - 1] = '\0';
+                    } else {
+                        data->src_string[0] = '\0';
+                    }
+                }
+            } else {
+                data->src_string[0] = '\0';
+            }
+        }
+        break;
+
+        case JL_SSRCS: {    // One srcs set
+            int sourceType = data->dev_srcs[data->src].sourceType;
+            int sourceNumber = data->dev_srcs[data->src].sourceNumber;
+            snprintf(buffer, sizeof(buffer), "JL_SSRCS=%x:%x:1\n", sourceType, sourceNumber);
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+            data->cur_src_type = sourceType;
+        }
+        break;
+
+    }
+
+    if (rval < 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) FIFO command Failed %s", SDL_GetError());
+    }
+
+    return rval;
 }
 
 // For doEnvironment()

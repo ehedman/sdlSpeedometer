@@ -67,7 +67,8 @@ sdlSpeedometer has also a built-in RFB (VNC) server function so that an external
 
 ### Note on the Media Player
 - The media player features a layout designed for touchscreens and is well-suited for small screens and large fingers.
-- The Player plays both video and audio from these file extensions: flac, mp3, wav, avi, mp4, m4a, mkv, wma and DVD iso files.
+- The Player plays both video and audio from these file extensions: flac, mp3, wav, avi, mp4, m4a, mkv, wma, m2ts and DVD iso files.
+- The Player manages a JL-Audio compatible NMEA2K enabled rmarine adio/media-player such as the Clarion CMM-30.
 - The player requires the -A option at application start.
 
 ### Notes on VNC
@@ -198,7 +199,7 @@ For bookworm with Xorg add video=HDMI-A-1:800x480M@59 to /boot/cmdline.txt and t
 <img src="https://hedmanshome.se/sdlspeedometer40.png" width=100%>
 - CAM (rtsp) Capture and HDMI Capture from any source but typically from a Navigator with HDMI out
 <img src="https://hedmanshome.se/sdlspeedometer33.png" width=100%>
-- A simple media player for files - to be extended to handle NMEA2K enabled  CanBus media systems
+- A  media player for audio/video now extended to handle NMEA2K enabled CanBus media systems
 - A media player with depth waring !!!
 <img src="https://hedmanshome.se/sdlspeedometer49.png" width=100%>
 - Legacy 3D style

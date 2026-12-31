@@ -2536,6 +2536,465 @@ static int doRecord(sdl2_app *sdlApp, configuration *configParams)
     return eType;
 }
 
+// Manage an NMEA2K enabled radio
+static int doMedia2k(sdl2_app *sdlApp)
+{
+    SDL_Event e;
+    int eType = 0;
+
+    JL2data jlData;
+
+    memset(&jlData, 0, sizeof(jlData));
+
+    static int is_initiated = 0;
+
+    char buffer[128];
+
+    static int jL_In_PipeFd = -1;
+    static int jL_Out_PipeFd = -1;
+
+    jlData.jL_In_PipeFd = jL_In_PipeFd;
+    jlData.jL_Out_PipeFd = jL_Out_PipeFd;
+    jlData.tot_ptime = 0;
+    jlData.vol = 15;
+
+    TTF_Font* fontSml = TTF_OpenFont(sdlApp->fontPath, 16);
+    TTF_Font* fontMsg = TTF_OpenFont(sdlApp->fontPath, 20);
+
+    SDL_Texture* play =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "play.png");
+    SDL_Texture* pause = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "pause.png");
+    SDL_Texture* stop =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "stop.png");
+    SDL_Texture* next =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "next.png");
+    SDL_Texture* prev =  IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "prev.png");
+    SDL_Texture* vup =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "vup.png");
+    SDL_Texture* vdown = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "vdown.png");
+    SDL_Texture* mquit =     IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mquit.png");
+
+    SDL_Texture* textBox =  NULL;
+
+    char curDir[PATH_MAX];
+    getcwd(curDir, sizeof(curDir));
+
+    if (sdlApp->conf->style == 0) {
+        textBox = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "textBox.png");
+    } else {
+        textBox = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "textBox-flat.png");
+    }
+
+    int w, h;
+    SDL_GetWindowSize(sdlApp->window, &w, &h);
+
+    SDL_Rect playR      = {90,h-80,60,60};
+    SDL_Rect pauseR     = {playR.x+70,  playR.y,60,60};
+    SDL_Rect stopR      = {pauseR.x+70, playR.y,60,60};
+    SDL_Rect prevR      = {stopR.x+70,  playR.y,60,60};
+    SDL_Rect nextR      = {prevR.x+70,  playR.y,60,60};
+    SDL_Rect vdownR     = {nextR.x+90,  playR.y,60,60};
+    SDL_Rect vupR       = {vdownR.x+70, playR.y,60,60};
+    SDL_Rect vdpR       = {vdownR.x+66, playR.y-16,60,60};
+    SDL_Rect mquitR     = {vupR.x+100,  playR.y,60,60};
+    SDL_Rect pgBarR     = { 300, 355, 364, 22 };
+
+    SDL_Rect arttBoxR   = {w-230,60,200,200};
+    SDL_Rect textBoxR   = {arttBoxR.x-20,arttBoxR.y-14,arttBoxR.w+34,arttBoxR.h+34};
+
+    SDL_Rect navBoxR    = {arttBoxR.x-150, (h/2)-76, 106, 100};
+
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path)-1, "%s/%s%s", curDir, IMAGE_PATH, DEF_ACOVER);
+    SDL_Texture* DefAlbumArt = IMG_LoadTexture(sdlApp->renderer, path);
+
+    const SDL_Color color_black   = {0,0,0,255};
+    const SDL_Color color_white   = {255,255,255,255};
+    const SDL_Color color_green   = {0,255,0,255};
+    const SDL_Color color_red     = {255,0,0,255};
+
+    float m2f=cnmea.units==METRIC? 1.0f : 3.28084f;
+
+    int running = 1;
+
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+
+    static time_t last_ct = 0;
+
+    int showNavbox = 1;
+
+    int is_online = 0;
+
+    int current_source = -1;
+
+    DevSrcs dev_srcs[JL_SOURCE_MAX];
+
+    SDL_Rect dev_rects[JL_SOURCE_MAX];
+    SDL_Rect dev_rectsBox = {40,(h/2)+50,60,24};
+    SDL_Rect adev_rect = {dev_rectsBox.x+2,dev_rectsBox.y+2,38,20};
+
+    if (!is_initiated)
+        memset(dev_srcs, 0, sizeof(dev_srcs));
+
+    jlData.dev_srcs = dev_srcs;
+
+    // Fetch initial mode i.e. FM, USB etc.
+    doJl2k(JL_GETSTATUS, &jlData);
+
+    while (running)
+    {
+        char msg_tod[40] = { "" };
+        char msg_dbt[40] = { "" };
+        char msg_hdg[40] = { "" };
+        char msg_mtw[40] = { "" };
+        char msg_sog[40] = { "" };
+        char msg_stw[40] = { "" };
+
+        time_t ct = time(NULL);     // Get a timestamp for this turn
+
+        strftime(msg_tod, sizeof(msg_tod),TIMEDATFMT, localtime(&ct));
+
+        SDL_LockMutex(sdlApp->conf->nm_mutex);
+
+        // Show nav data as a video overlay box
+        // HDG - The direction the bow points
+        if (!(ct - cnmea.hdg_ts > S_TIMEOUT))
+            sprintf(msg_hdg, "HDG: %.0f", cnmea.hdg);
+
+        // RMC - Recommended minimum specific GPS/Transit data
+        if (!(ct - cnmea.rmc_ts > S_TIMEOUT))
+            sprintf(msg_sog, "SOG: %.1f", cnmea.sog);
+
+        // VHW - Water speed and Heading
+         if (!(ct - cnmea.stw_ts > S_TIMEOUT))
+            sprintf(msg_stw, "STW: %.1f", cnmea.stw);
+
+        // WND - Apparent wind speed
+        if (!(ct - cnmea.vwr_ts > S_TIMEOUT))
+            sprintf(msg_mtw, "WND: %.1f", cnmea.vwrs);
+
+        // DBT - Depth Below Transponder
+        if (!(ct - cnmea.dbt_ts > S_TIMEOUT))
+            sprintf(msg_dbt, cnmea.dbt > 70.0f? "DBT: %.0f" : "DBT: %.1f", cnmea.dbt*m2f);
+
+        SDL_UnlockMutex(sdlApp->conf->nm_mutex);
+
+        while(SDL_PollEvent(&e))
+        {
+            SDL_Point p;
+
+            if(e.type==SDL_QUIT) {
+                running=0;
+                break;
+
+            } else if (e.type == SDL_MOUSEMOTION) {
+
+                p = (SDL_Point){e.motion.x, e.motion.y};
+
+            } else if  (e.type == SDL_MOUSEBUTTONDOWN) {
+                int x, y;
+
+            if (e.type == SDL_FINGERDOWN) {
+                    x = e.tfinger.x* w;
+                    y = e.tfinger.y* h;
+                    p = (SDL_Point){ x, y };
+                } else {
+                    p = (SDL_Point){e.button.x, e.button.y};
+                }
+
+                if (SDL_PointInRect(&p, &mquitR)) {
+                    running=0;
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &playR)) {
+                    doJl2k(JL_PLAY, &jlData);
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &pauseR)) {
+                    doJl2k(JL_PAUSE, &jlData);
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &stopR)) {
+                    doJl2k(JL_STOP, &jlData);
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &nextR)) {
+                     doJl2k(JL_NEXT, &jlData);
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &prevR)) {
+                    doJl2k(JL_PREV, &jlData);
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &vupR)) {
+                    if (jlData.vol +5 <= 100) {
+                        jlData.vol += 5;
+                        doJl2k(JL_VOL, &jlData);
+                    }
+                    break;
+                }
+
+                if (SDL_PointInRect(&p, &vdownR)) {
+                    if (jlData.vol -5 >= 0) {
+                        jlData.vol -= 5;
+                        doJl2k(JL_VOL, &jlData);
+                    }
+                    break;
+                }
+
+                if (SDL_PointInRect( &p, &dev_rectsBox))
+                {
+                    for (int i=0; i < jlData.tot_srcs; i++)
+                    {
+                        if (SDL_PointInRect( &p, &dev_rects[i]))
+                        {
+                            //printf("click was on %s\n", dev_srcs[i].name);
+                            current_source = i;
+                            jlData.src = i;
+                            doJl2k(JL_SSRCS, &jlData);
+                        }
+                    }
+                }
+
+                if (SDL_PointInRect( &p, &navBoxR)) {
+                    showNavbox = !showNavbox;
+                    break;
+                }
+             }
+        }
+
+        if (sdlApp->conf->style == 0)
+            SDL_SetRenderDrawColor(sdlApp->renderer, 0, 0, 0, 255);
+        else
+            SDL_SetRenderDrawColor(sdlApp->renderer, 105, 100, 110, 255);
+
+        SDL_RenderClear(sdlApp->renderer);
+
+        if (sdlApp->conf->style == 0) {
+            SDL_RenderCopy(sdlApp->renderer, Background_Tx, NULL, NULL);
+        }
+
+        SDL_RenderCopyEx(sdlApp->renderer, play,  NULL, &playR,  0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, pause, NULL, &pauseR, 0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, stop,  NULL, &stopR,  0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, next,  NULL, &nextR,  0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, prev,  NULL, &prevR,  0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, vup,   NULL, &vupR,   0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, vdown, NULL, &vdownR, 0, NULL, SDL_FLIP_NONE);
+
+        char buf[10];
+        snprintf(buf, sizeof(buf), "%d%c", jlData.vol, '%');
+        draw_textc(sdlApp->renderer, fontSml, buf, vdpR.x, vdpR.y , 2, color_white);
+        SDL_RenderCopyEx(sdlApp->renderer, mquit, NULL, &mquitR, 0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, textBox, NULL, &textBoxR, 0, NULL, SDL_FLIP_NONE);
+        SDL_RenderCopyEx(sdlApp->renderer, DefAlbumArt, NULL, &arttBoxR, 0, NULL, SDL_FLIP_NONE);
+
+        draw_textc(sdlApp->renderer, fontSml, msg_tod, 570, 10, 0, color_white);
+
+        int y = navBoxR.y;
+        int x = navBoxR.x +8;
+
+        if (showNavbox) {
+            if (!(ct - cnmea.hdg_ts > S_TIMEOUT)) {
+                draw_textc(sdlApp->renderer,fontMsg,msg_hdg,x, (y+=2), 0, color_green);
+            }
+
+            if (!(ct - cnmea.stw_ts > S_TIMEOUT)) {
+                draw_textc(sdlApp->renderer,fontMsg,msg_stw,x, (y+=20), 0, color_green);
+            }
+
+            if (!(ct - cnmea.rmc_ts > S_TIMEOUT)) {
+                draw_textc(sdlApp->renderer,fontMsg,msg_sog,x, (y+=20), 0, color_green);
+            }
+
+            if (!(ct - cnmea.vwr_ts > S_TIMEOUT)) {
+                draw_textc(sdlApp->renderer,fontMsg,msg_mtw,x, (y+=20), 0, color_green);
+            }
+
+            if (!(ct - cnmea.dbt_ts > S_TIMEOUT)) {
+                SDL_Color c = cnmea.dbt <= warn.depthw? color_red : color_green;
+                draw_textc(sdlApp->renderer,fontMsg,msg_dbt,x, (y+=20), 0, c);
+            }
+        }
+
+        if (jlData.tot_ptime)   // Show current music meta data
+        {
+            char buf[80];
+            int indx = (h/2)-100;
+            const int incr=24;
+
+            if (strlen(jlData.TrackTitle)>1) {
+                snprintf(buf, sizeof(buf), "Title: %s", jlData.TrackTitle);
+                draw_textc(sdlApp->renderer, fontMsg, buf, 40, indx, 0, color_black);
+            }
+
+            if (strlen(jlData.TrackArtist)>1) {
+                snprintf(buf, sizeof(buf), "Artist:%s", jlData.TrackArtist);
+                draw_textc(sdlApp->renderer, fontMsg, buf, 40, indx+=incr, 0, color_black);
+            }
+
+            if (strlen(jlData.TrackAlbum)>1) {
+                snprintf(buf, sizeof(buf), "Album: %s", jlData.TrackAlbum);
+                draw_textc(sdlApp->renderer, fontMsg, buf, 40, indx+=incr, 0, color_black);
+            }
+
+            if (strlen(jlData.NodeName)) {
+                snprintf(buf, sizeof(buf), "Node: %s", jlData.NodeName);
+                draw_textc(sdlApp->renderer, fontMsg, buf, 40, 50, 0, color_black);
+            }
+
+            jlData.pl.s_duration = jlData.tot_ptime;
+            jlData.pl.num_ticks = 0;
+
+            snprintf(buf, sizeof(buf),
+                 "%-12s: %02" PRId64 ":%02" PRId64 " ",
+                 "duration",
+                 (long)jlData.pl.s_duration >= 0 ? (long)jlData.pl.s_duration / 60 : 0,
+                 (long)jlData.pl.s_duration >= 0 ? (long)jlData.pl.s_duration % 60 : 0);
+
+            draw_textc(sdlApp->renderer, fontMsg, buf, 60, pgBarR.y+6, 0, color_white);
+
+            int rems = jlData.pl.s_duration - jlData.cur_ptime;
+
+            snprintf(buf, sizeof(buf),"-%02d:%02d" , rems / 60, rems % 60);
+            draw_textc(sdlApp->renderer, fontMsg, buf, pgBarR.x+pgBarR.w+10, pgBarR.y+6, 0, color_white);
+
+            draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, jlData.cur_ptime, &jlData.pl);
+        }
+
+        if (jlData.tot_srcs > 0)    // Draw a box with available audio sources
+        {
+            SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 160);
+            dev_rectsBox.w = (jlData.tot_srcs*adev_rect.w+2*jlData.tot_srcs)+2;
+            SDL_RenderFillRect(sdlApp->renderer, &dev_rectsBox);
+
+            for (int i=0; i < jlData.tot_srcs; i++) {
+                SDL_SetRenderDrawColor(sdlApp->renderer, 50, 50, 50, 160);
+                SDL_RenderFillRect(sdlApp->renderer, &dev_rects[i]);
+                draw_textc(sdlApp->renderer, fontSml, dev_srcs[i].name,
+                    dev_rects[i].x+19 ,dev_rectsBox.y+3, 2, current_source == i? color_green : color_white);
+            }
+        }
+
+        SDL_RenderPresent(sdlApp->renderer);
+
+        memset(buffer, 0, sizeof(buffer));
+
+        if (!is_online || !is_initiated)
+        {
+            if (!jlData.jL_Out_PipeFd) {
+                SDL_Delay(2000);
+                continue;
+            }
+
+            if (!doJl2k(JL_NNAME, &jlData))
+            {
+                if (!is_initiated)
+                {
+                    jlData.tot_srcs = 0;
+                    doJl2k(JL_SRC_COUNT, &jlData);
+
+                    for (int i = 0; i < jlData.tot_srcs; i++)
+                    {
+                        jlData.src = i;
+                        doJl2k(JL_SRC, &jlData);
+
+                        int parsed = sscanf(jlData.src_string, "%x:%x:%x:%19s",
+                                            &dev_srcs[i].index,
+                                            &dev_srcs[i].sourceType,
+                                            &dev_srcs[i].sourceNumber,
+                                            dev_srcs[i].name);
+
+                        if (parsed == 4) {
+                           // printf("Success! Index: %d, Type: %d, Num: %d, Name: %s\n",
+                             //      dev_srcs[i].index, dev_srcs[i].sourceType, dev_srcs[i].sourceNumber, dev_srcs[i].name);
+                            is_initiated = 1;
+                        } else {
+                            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "(doMedia2k) Error when parsning %s (got %d of 4 field)", jlData.src_string, parsed);
+                            memset(dev_srcs, 0, sizeof(dev_srcs));
+                            jlData.tot_srcs = 0;
+                            is_initiated = 0;
+                            break;
+                        }
+                        adev_rect.x = ((adev_rect.w+2)*i)+dev_rectsBox.x+2;
+                        dev_rects[i] = adev_rect;
+                        if (dev_srcs[i].sourceType == jlData.cur_src_type)
+                            current_source = i;
+                    }
+                }
+
+                is_online = 1;
+            }
+
+            if (!is_online) {
+                snprintf(jlData.NodeName, sizeof(jlData.NodeName), "offline");
+                SDL_Delay(1000);
+            }
+        }
+
+        if (ct >= last_ct +2 && jlData.jL_Out_PipeFd >0 && is_online)
+        {
+
+            if (jlData.cur_src_type == JL_SOURCE_USB)
+            {
+                doJl2k(JL_PLAYD, &jlData);
+
+                jlData.TrackTitle[0] = '\0';
+                jlData.TrackArtist[0] = '\0';
+                jlData.TrackAlbum[0] = '\0';
+
+                ssize_t n = read(jlData.jL_Out_PipeFd, buffer, sizeof(buffer));
+
+                if (!strlen(buffer)) is_online = 0;
+
+                if (n >8 && !strncmp(buffer, "JL_PLAYD=", 8) && is_online)
+                {
+                    int parsed = sscanf(buffer+9, "%63[^:]:%63[^:]:%63[^:]:%" SCNu16 ":%" SCNu16,
+                        jlData.TrackTitle,
+                        jlData.TrackArtist,
+                        jlData.TrackAlbum,
+                        &jlData.tot_ptime,
+                        &jlData.cur_ptime);
+                    if (parsed != 5) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                            "(doMedia2k) Error when parsning %s (got %d of 5 field)", buffer+9, parsed);
+                    }
+                }
+
+                //printf("cur=%d, tot=%d %s  %s  %s\n", jlData.cur_ptime, jlData.tot_ptime, jlData.TrackAlbum,jlData.TrackArtist, jlData.TrackTitle);
+                last_ct = ct;
+            } //else printf("SRC is %d\n", jlData.cur_src_type);
+        }
+
+        Uint64 now = SDL_GetTicks64();
+        if (now - sdlApp->conf->last_watchdog_tick >= WATCHDOG_INTERVAL_MS) {
+            sd_notify(0, "WATCHDOG=1");
+            sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
+        }
+
+        SDL_Delay(100);
+
+    }
+
+    TTF_CloseFont(fontSml);
+    TTF_CloseFont(fontMsg);
+
+    SDL_DestroyTexture(play);
+    SDL_DestroyTexture(pause);
+    SDL_DestroyTexture(stop);
+    SDL_DestroyTexture(next);
+    SDL_DestroyTexture(prev);
+    SDL_DestroyTexture(vup);
+    SDL_DestroyTexture(vdown);
+    SDL_DestroyTexture(mquit);
+    SDL_DestroyTexture(DefAlbumArt);
+
+    return eType;
+}
+
 // Show the media page
 static int doMedia(sdl2_app *sdlApp)
 {
@@ -2573,6 +3032,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_Texture* muteBar =   IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "mute.png");
     SDL_Texture* unmuteBar = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "unmute.png");
     SDL_Texture* nfscrBar  = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "nfscr.png");
+    SDL_Texture* jlBar     = IMG_LoadTexture(sdlApp->renderer, IMAGE_PATH "jl-logo.png");
 
     SDL_Texture* textBox =  NULL;
 
@@ -2632,7 +3092,8 @@ static int doMedia(sdl2_app *sdlApp)
         searchR[i] = searchaR;
     }
 
-    SDL_Rect mutebarR   = {w-60,h-70,40,40};
+    SDL_Rect mutebarR   = {w-70,h-70,40,40};
+    SDL_Rect jlBarR     = {w-70,h-120,40,40};
 
     static char folder_path[RMAX_FILENAME];
     strcpy(folder_path, sdlApp->conf->media_path);
@@ -2969,6 +3430,10 @@ static int doMedia(sdl2_app *sdlApp)
 
                 if (SDL_PointInRect(&p, &mutebarR)) {
                     sdlApp->conf->udata->mute = (muted = ! muted);
+                }
+
+                if (SDL_PointInRect(&p, &jlBarR)) {
+                    doMedia2k(sdlApp);
                 }
 
                 // Clicking the scroll buttons
@@ -3316,6 +3781,8 @@ static int doMedia(sdl2_app *sdlApp)
             } else {
                 SDL_RenderCopyEx(sdlApp->renderer, unmuteBar, NULL, &mutebarR, 0, NULL, SDL_FLIP_NONE);
             }
+
+            SDL_RenderCopyEx(sdlApp->renderer, jlBar, NULL, &jlBarR, 0, NULL, SDL_FLIP_NONE);
         }
 
         static int last_item_y;
@@ -3736,7 +4203,7 @@ static int doMedia(sdl2_app *sdlApp)
     SDL_DestroyTexture(DefAlbumArt);
     SDL_DestroyTexture(textBox);
     SDL_DestroyTexture(dvd_texture);
-
+    SDL_DestroyTexture(jlBar);
     sdlApp->conf->muted = wasMuted;
 
     return eType;
@@ -4264,8 +4731,9 @@ static int doCompass(sdl2_app *sdlApp)
                     break;
                 }
                 if (SDL_PointInRect(&p, &mediaBarR) && sdlApp->conf->snd_showMixer && has_mediap) {
-                        if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
+                        //if ((e.type=doMediaByCover(sdlApp))== SDL_QUIT) {
                         //if ((e.type=doMedia(sdlApp))== SDL_QUIT) {
+                        if ((e.type=doMedia2k(sdlApp))== SDL_QUIT) {
                         doBreak = 1;
                         break;
                     }

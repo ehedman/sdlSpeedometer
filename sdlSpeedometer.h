@@ -70,6 +70,16 @@
 #define M2TS_MIN_TIME 60
 #define M2TS_MIN_SIZE 120000000
 
+// NM2K Media
+#define JL_SOURCE_MAX  10
+#define JL_SOURCE_AM   0x01
+#define JL_SOURCE_FM   0x02
+#define JL_SOURCE_WT   0x03
+#define JL_SOURCE_DAB  0x04
+#define JL_SOURCE_AUX  0x05
+#define JL_SOURCE_USB  0x06
+#define JL_SOURCE_BT   0x0B
+
 // R/W NMEA data
 #define RMAX_FILENAME 256
 #define RMAX_FILES 256
@@ -383,6 +393,47 @@ typedef struct {
     Playlist *pl;
 } M2TsData;
 
+enum jlActions {
+    JL_PLAY = 1,
+    JL_PAUSE,
+    JL_STOP,
+    JL_NEXT,
+    JL_PREV,
+    JL_VOL,
+    JL_PLAYD,
+    JL_NNAME,
+    JL_SRC_COUNT,
+    JL_SSRCS,
+    JL_SRC,
+    JL_GETSTATUS
+};
+
+typedef struct {
+     int index;
+     int sourceType;
+     int sourceNumber;
+     char name[20];
+} DevSrcs;
+
+typedef struct {
+    int jL_In_PipeFd;
+    int jL_Out_PipeFd;
+    uint16_t cur_ptime;
+    uint16_t tot_ptime;
+    char TrackTitle[64];
+    char TrackArtist[64];
+    char TrackAlbum[64];
+    char NodeName[64];
+    char src_string[64];
+    int cur_src_type;
+    unsigned int cur_src_no;
+    int tot_srcs;
+    int src;
+    int vol;
+    DevSrcs *dev_srcs;
+    Playlist pl;
+} JL2data;
+
 extern int scan_directory(const char *base_path, CoverList *list);
 extern void coverlist_free(CoverList *list);
 extern float auto_scale(float maxDepth);
@@ -402,6 +453,7 @@ extern char *scan_directorys(const int indx, const char *base_path);
 extern int get_m2ts_title(const char *m2ts_root, M2TsData *m2tsd);
 extern void m2ts_init(M2TsData *data, Playlist *pl);
 extern void m2ts_clean(M2TsData *m2tsd);
+extern int doJl2k(int action, JL2data *data);
 
 extern void draw_textc(SDL_Renderer *r, TTF_Font *font, const char *txt,
     int x, int y, int l, SDL_Color c);
