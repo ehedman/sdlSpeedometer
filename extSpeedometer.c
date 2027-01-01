@@ -855,7 +855,7 @@ int doJl2k(int action, JL2data *data)
     switch (action)
     {
         case JL_GETSTATUS: {
-            data->cur_src_type = data->tot_srcs = 0;
+            data->cur_src_type = data->tot_srcs = data->cur_src_no = 0;
 
             snprintf(buffer, sizeof(buffer), "JL_GETSTATUS\n");
             rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
@@ -863,16 +863,69 @@ int doJl2k(int action, JL2data *data)
             struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
             int ret = poll(&pfd, 1, 1000);
 
+            memset(buffer, 0, sizeof(buffer));
             if (ret > 0 && (pfd.revents & POLLIN))
             {
-                memset(buffer, 0, sizeof(buffer));
                 n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
                 if (n >= 10 && !strncmp(buffer, "JL_GETSTATUS=", 13)) {
 
-                if (sscanf(buffer+13, "%x:%u", &data->cur_src_type, &data->cur_src_no) != 2)
-                    data->cur_src_type = data->tot_srcs = 0;
+                if (sscanf(buffer+13, "%x:%u:%d", &data->cur_src_type, &data->cur_src_no, &data->tot_srcs) != 3)
+                    data->cur_src_type = data->tot_srcs = data->cur_src_no = 0;
                 }
-            } else data->cur_src_type = data->tot_srcs = 0;
+            }
+        }
+        break;
+
+        case JL_PING: {
+            snprintf(buffer, sizeof(buffer), "JL_PING\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 3000);
+
+            memset(buffer, 0, sizeof(buffer));
+            if (ret > 0 && (pfd.revents & POLLIN)) {
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >= 9 && !strncmp(buffer, "JL_PING=1", 9)) {
+                    rval = 0;
+                } else rval = -1;
+            } else rval = -1;
+        }
+        break;
+
+        case JL_PRESET_STAT: {
+            snprintf(buffer, sizeof(buffer), "JL_PRESET_STAT\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            memset(buffer, 0, sizeof(buffer));
+            if (ret > 0 && (pfd.revents & POLLIN)) {
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >= 16 && !strncmp(buffer, "JL_PRESET_STAT=1", 16)) {
+                    data->preset_stat = 1;
+                } else data->preset_stat = 0;
+            } else data->preset_stat = 0;
+        }
+        break;
+
+        case JL_GET_PRESET_SRCS: {
+            snprintf(buffer, sizeof(buffer), "JL_GET_PRESET_SRCS=%d\n", data->src);
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            memset(buffer, 0, sizeof(buffer));
+            if (ret > 0 && (pfd.revents & POLLIN)) {
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >= 23 && !strncmp(buffer, "JL_GET_PRESET_SRCS=ERR", 22)) {
+                    data->PresetString[0] = '\0';
+                } else {
+                    strncpy(data->PresetString, buffer+19, sizeof(data->PresetString));
+                }
+            } else data->PresetString[0] = '\0';
         }
         break;
 
@@ -920,30 +973,39 @@ int doJl2k(int action, JL2data *data)
             struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
             int ret = poll(&pfd, 1, 1000);
 
-            if (!(ret > 0 && (pfd.revents & POLLIN)))
-                rval = -1;
+            memset(buffer, 0, sizeof(buffer));
+            if (ret > 0 && (pfd.revents & POLLIN)) {
+                ssize_t n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >9 && !strncmp(buffer, "JL_PLAYD=", 9)) {
+                    strncpy(data->buffer, buffer+9, sizeof(data->buffer));
+                    rval = 0;
+                } else rval = -1;
+            }
         }
         break;
 
-        case JL_NNAME: {    // Begär node namn
+        case JL_NNAME: {    // Ask for node namn
             snprintf(buffer, sizeof(buffer), "JL_NNAME\n");
             rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
 
             struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
             int ret = poll(&pfd, 1, 1000);
 
+            memset(buffer, 0, sizeof(buffer));
             if (ret > 0 && (pfd.revents & POLLIN)) {
-
                 ssize_t n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
 
                 if (n > 10 && !strncmp(buffer, "JL_NNAME=", 9))
                 {
                     char *ptr = strrchr(buffer, '=');
                     if (++ptr != NULL && n < sizeof(data->NodeName)-1) {
-                        int i = n-2;
-                        while (buffer[i] == ' ')
+                        int i = n;
+                        while ((buffer[i] == ' ' || !isprint(buffer[i])) && n>= 0)
                             buffer[i--] = '\0';
                         snprintf(data->NodeName, i, "%s", ptr);
+                        if (!strcasecmp(data->NodeName, "Not ready")) {
+                            data->NodeName[0] = '\0';
+                        }
                         rval = 0;
                     }
                 }
@@ -959,9 +1021,9 @@ int doJl2k(int action, JL2data *data)
             struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
             int ret = poll(&pfd, 1, 1000);
 
+            memset(buffer, 0, sizeof(buffer));
             if (ret > 0 && (pfd.revents & POLLIN))
             {
-                memset(buffer, 0, sizeof(buffer));
                 n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
                 if (n >= 10 && !strncmp(buffer, "JL_SRC_COUNT=", 13)) {
                     char *p = strrchr(buffer, '=');
@@ -971,6 +1033,27 @@ int doJl2k(int action, JL2data *data)
                 }
             } else data->tot_srcs = 0;
         }
+
+        case JL_GET_CUR_FREQ: {
+
+            snprintf(buffer, sizeof(buffer), "JL_GET_CUR_FREQ\n");
+            rval = write(data->jL_In_PipeFd, buffer, strlen(buffer));
+
+            struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
+            int ret = poll(&pfd, 1, 1000);
+
+            memset(buffer, 0, sizeof(buffer));
+            if (ret > 0 && (pfd.revents & POLLIN))
+            { 
+                n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer));
+                if (n >= 18 && !strncmp(buffer, "JL_GET_CUR_FREQ=", 16)) {
+                    char *p = strrchr(buffer, '=');
+                    if (p != NULL && isdigit(*++p)) {
+                        data->fr_cur = atof(p);
+                    } else data->fr_cur = 0.0f;
+                }
+            } else data->fr_cur = 0.0f;
+        }
         break;
 
         case JL_SRC: {  // One srcs return
@@ -978,20 +1061,18 @@ int doJl2k(int action, JL2data *data)
             snprintf(buffer, sizeof(buffer), "JL_SRC=%d\n", data->src);
             write(data->jL_In_PipeFd, buffer, strlen(buffer));
 
-            // Vänta på svar utan SDL_Delay (max 1000 ms timeout)
             struct pollfd pfd = { .fd = data->jL_Out_PipeFd, .events = POLLIN };
             int ret = poll(&pfd, 1, 1000);
 
+            memset(buffer, 0, sizeof(buffer));
             if (ret > 0 && (pfd.revents & POLLIN))
             {
-                memset(buffer, 0, sizeof(buffer));
-                // Tips: I skarp kod bör man läsa i en loop tills '\n' hittas
                 n = read(data->jL_Out_PipeFd, buffer, sizeof(buffer) - 1);
 
                 if (n >= 10 && !strncmp(buffer, "JL_SRC=", 7)) {
                     char *p = strrchr(buffer, '=');
                     if (p != NULL && isascii((unsigned char)*++p)) {
-                        buffer[strcspn(buffer, "\r\n")] = '\0'; // Tar säkert bort radbrytning
+                        buffer[strcspn(buffer, "\r\n")] = '\0';
                         strncpy(data->src_string, buffer + 7, sizeof(data->src_string) - 1);
                         data->src_string[sizeof(data->src_string) - 1] = '\0';
                     } else {

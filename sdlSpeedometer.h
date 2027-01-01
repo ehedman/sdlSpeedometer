@@ -71,14 +71,15 @@
 #define M2TS_MIN_SIZE 120000000
 
 // NM2K Media
-#define JL_SOURCE_MAX  10
-#define JL_SOURCE_AM   0x01
-#define JL_SOURCE_FM   0x02
-#define JL_SOURCE_WT   0x03
-#define JL_SOURCE_DAB  0x04
-#define JL_SOURCE_AUX  0x05
-#define JL_SOURCE_USB  0x06
-#define JL_SOURCE_BT   0x0B
+#define JL_SOURCE_MAX       10
+#define JL_RD_PRESET_MAX    20
+#define JL_SOURCE_AM        0x01
+#define JL_SOURCE_FM        0x02
+#define JL_SOURCE_WT        0x03
+#define JL_SOURCE_DAB       0x04
+#define JL_SOURCE_AUX       0x05
+#define JL_SOURCE_USB       0x06
+#define JL_SOURCE_BT        0x0B
 
 // R/W NMEA data
 #define RMAX_FILENAME 256
@@ -405,7 +406,11 @@ enum jlActions {
     JL_SRC_COUNT,
     JL_SSRCS,
     JL_SRC,
-    JL_GETSTATUS
+    JL_GETSTATUS,
+    JL_GET_CUR_FREQ,
+    JL_PRESET_STAT,
+    JL_GET_PRESET_SRCS,
+    JL_PING
 };
 
 typedef struct {
@@ -416,6 +421,13 @@ typedef struct {
 } DevSrcs;
 
 typedef struct {
+    int count;
+    int index;
+    double freqMHz;
+    char name[64];
+} RDpreset;
+
+typedef struct {
     int jL_In_PipeFd;
     int jL_Out_PipeFd;
     uint16_t cur_ptime;
@@ -424,8 +436,15 @@ typedef struct {
     char TrackArtist[64];
     char TrackAlbum[64];
     char NodeName[64];
+    char buffer[248];
     char src_string[64];
+    char PresetString[128];
     int cur_src_type;
+    double fr_start;
+    double fr_cur;
+    double fr_end;
+    int preset_stat;
+    int tot_presets;
     unsigned int cur_src_no;
     int tot_srcs;
     int src;
@@ -464,6 +483,9 @@ extern void draw_text_r(SDL_Renderer* renderer, const char* text, int x, int y,
     int scale, const unsigned char font8x8[][8]);
 
 extern void draw_progress_bar(SDL_Renderer *renderer, int x, int y, int width, int height,
+    double position, const Playlist *pl);
+
+extern void draw_progress_bar_r(SDL_Renderer *renderer, int x, int y, int width, int height,
     double position, const Playlist *pl);
 
 extern void draw_vector_triangle(SDL_Renderer* renderer, int center_x, int center_y, int radius,

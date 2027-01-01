@@ -2558,6 +2558,9 @@ static int doMedia2k(sdl2_app *sdlApp)
     jlData.tot_ptime = 0;
     jlData.vol = 15;
 
+    jlData.fr_start = 87.5f;
+    jlData.fr_end = 108.0f;
+
     TTF_Font* fontSml = TTF_OpenFont(sdlApp->fontPath, 16);
     TTF_Font* fontMsg = TTF_OpenFont(sdlApp->fontPath, 20);
 
@@ -2622,9 +2625,10 @@ static int doMedia2k(sdl2_app *sdlApp)
 
     int is_online = 0;
 
-    int current_source = -1;
+    static int current_source = -1;
 
     DevSrcs dev_srcs[JL_SOURCE_MAX];
+    RDpreset rd_presets[JL_RD_PRESET_MAX];
 
     SDL_Rect dev_rects[JL_SOURCE_MAX];
     SDL_Rect dev_rectsBox = {40,(h/2)+50,60,24};
@@ -2820,7 +2824,7 @@ static int doMedia2k(sdl2_app *sdlApp)
             }
         }
 
-        if (jlData.tot_ptime)   // Show current music meta data
+        if (jlData.tot_ptime || jlData.fr_cur)   // Show current meta data
         {
             char buf[80];
             int indx = (h/2)-100;
@@ -2847,25 +2851,46 @@ static int doMedia2k(sdl2_app *sdlApp)
             }
 
             jlData.pl.s_duration = jlData.tot_ptime;
-            jlData.pl.num_ticks = 0;
 
-            snprintf(buf, sizeof(buf),
-                 "%-12s: %02" PRId64 ":%02" PRId64 " ",
-                 "duration",
-                 (long)jlData.pl.s_duration >= 0 ? (long)jlData.pl.s_duration / 60 : 0,
-                 (long)jlData.pl.s_duration >= 0 ? (long)jlData.pl.s_duration % 60 : 0);
+            if (jlData.cur_src_type == JL_SOURCE_USB) {
+                snprintf(buf, sizeof(buf),
+                     "%-12s: %02" PRId64 ":%02" PRId64 " ",
+                     "duration",
+                     (long)jlData.pl.s_duration >= 0 ? (long)jlData.pl.s_duration / 60 : 0,
+                     (long)jlData.pl.s_duration >= 0 ? (long)jlData.pl.s_duration % 60 : 0);
 
-            draw_textc(sdlApp->renderer, fontMsg, buf, 60, pgBarR.y+6, 0, color_white);
+            } else if (jlData.cur_src_type <= JL_SOURCE_DAB) {
+                 snprintf(buf, sizeof(buf), "frequency %*s: %.2f", 0, "", jlData.fr_cur);
+            }
 
-            int rems = jlData.pl.s_duration - jlData.cur_ptime;
+            if (jlData.cur_src_type <= JL_SOURCE_DAB || jlData.cur_src_type == JL_SOURCE_USB) {
+                draw_textc(sdlApp->renderer, fontMsg, buf, 60, pgBarR.y+2, 0, color_white);
+            }
 
-            snprintf(buf, sizeof(buf),"-%02d:%02d" , rems / 60, rems % 60);
-            draw_textc(sdlApp->renderer, fontMsg, buf, pgBarR.x+pgBarR.w+10, pgBarR.y+6, 0, color_white);
+            if (jlData.cur_src_type == JL_SOURCE_USB)
+            {
 
-            draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, jlData.cur_ptime, &jlData.pl);
+                double rems = jlData.pl.s_duration - jlData.cur_ptime;
+                snprintf(buf, sizeof(buf),"-%02d:%02d" , (int)rems / 60, (int)rems % 60);
+                draw_textc(sdlApp->renderer, fontMsg, buf, pgBarR.x+pgBarR.w+10, pgBarR.y+2, 0, color_white);
+
+                double curpos = jlData.cur_ptime;
+                draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, curpos, &jlData.pl);
+
+            } else if (jlData.cur_src_type <= JL_SOURCE_DAB)
+            {
+
+                snprintf(buf, sizeof(buf),"%.2f", jlData.fr_end);
+                draw_textc(sdlApp->renderer, fontMsg, buf, pgBarR.x+pgBarR.w+10, pgBarR.y+2, 0, color_white);
+
+                jlData.pl.s_duration = jlData.fr_end;
+                double curpos = (jlData.fr_cur - jlData.fr_start) * jlData.fr_end / (jlData.fr_end - jlData.fr_start);
+
+                draw_progress_bar(sdlApp->renderer, pgBarR.x, pgBarR.y, pgBarR.w, pgBarR.h, curpos, &jlData.pl);
+            }
         }
 
-        if (jlData.tot_srcs > 0)    // Draw a box with available audio sources
+        if (jlData.tot_srcs > 0 && is_initiated)    // Draw a box with available audio sources
         {
             SDL_SetRenderDrawColor(sdlApp->renderer, 200, 200, 200, 160);
             dev_rectsBox.w = (jlData.tot_srcs*adev_rect.w+2*jlData.tot_srcs)+2;
@@ -2890,7 +2915,7 @@ static int doMedia2k(sdl2_app *sdlApp)
                 continue;
             }
 
-            if (!doJl2k(JL_NNAME, &jlData))
+            if (!doJl2k(JL_NNAME, &jlData) && jlData.NodeName[0] != '\0')
             {
                 if (!is_initiated)
                 {
@@ -2925,14 +2950,16 @@ static int doMedia2k(sdl2_app *sdlApp)
                             current_source = i;
                     }
                 }
-
                 is_online = 1;
             }
+        }
 
-            if (!is_online) {
-                snprintf(jlData.NodeName, sizeof(jlData.NodeName), "offline");
-                SDL_Delay(1000);
-            }
+        if (doJl2k(JL_PING, &jlData)) {
+            strncpy(jlData.NodeName, "Offline", sizeof(jlData.NodeName));
+            is_online = 0;
+            jlData.TrackTitle[0] =  '\0';
+            jlData.TrackArtist[0] = '\0';
+            jlData.TrackAlbum[0] =  '\0';
         }
 
         if (ct >= last_ct +2 && jlData.jL_Out_PipeFd >0 && is_online)
@@ -2940,19 +2967,14 @@ static int doMedia2k(sdl2_app *sdlApp)
 
             if (jlData.cur_src_type == JL_SOURCE_USB)
             {
-                doJl2k(JL_PLAYD, &jlData);
-
-                jlData.TrackTitle[0] = '\0';
+                jlData.TrackTitle[0] =  '\0';
                 jlData.TrackArtist[0] = '\0';
-                jlData.TrackAlbum[0] = '\0';
+                jlData.TrackAlbum[0] =  '\0';
+                jlData.pl.num_ticks = 0;
 
-                ssize_t n = read(jlData.jL_Out_PipeFd, buffer, sizeof(buffer));
-
-                if (!strlen(buffer)) is_online = 0;
-
-                if (n >8 && !strncmp(buffer, "JL_PLAYD=", 8) && is_online)
+                if (!doJl2k(JL_PLAYD, &jlData) && is_online)
                 {
-                    int parsed = sscanf(buffer+9, "%63[^:]:%63[^:]:%63[^:]:%" SCNu16 ":%" SCNu16,
+                    int parsed = sscanf(jlData.buffer, "%63[^:]:%63[^:]:%63[^:]:%" SCNu16 ":%" SCNu16,
                         jlData.TrackTitle,
                         jlData.TrackArtist,
                         jlData.TrackAlbum,
@@ -2966,7 +2988,61 @@ static int doMedia2k(sdl2_app *sdlApp)
 
                 //printf("cur=%d, tot=%d %s  %s  %s\n", jlData.cur_ptime, jlData.tot_ptime, jlData.TrackAlbum,jlData.TrackArtist, jlData.TrackTitle);
                 last_ct = ct;
-            } //else printf("SRC is %d\n", jlData.cur_src_type);
+            } else if (jlData.cur_src_type <= JL_SOURCE_DAB)
+            {
+                jlData.TrackTitle[0] =  '\0';
+                jlData.TrackArtist[0] = '\0';
+                jlData.TrackAlbum[0] =  '\0';
+
+                // Ask for pre-sets just one per player session
+                if (jlData.preset_stat && !jlData.tot_presets)
+                {
+                    RDpreset apreset;
+
+                    int max_presets = 1;
+                    jlData.tot_presets = 0;
+
+                    for (int i = 0; i< max_presets; i++)
+                    {
+                        jlData.src = i;
+                        doJl2k(JL_GET_PRESET_SRCS, &jlData);
+
+                        if (jlData.PresetString[0] != '\0') {
+
+                            int parsed = sscanf(jlData.PresetString, "%d:%d:%lf:%63[^:]",
+                                &apreset.count,
+                                &apreset.index,
+                                &apreset.freqMHz,
+                                apreset.name);
+                                if (parsed != 4) {
+                                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                        "(doMedia2k) Error when parsning %s (got %d of 4 field)", jlData.PresetString, parsed);
+                                    max_presets = 0;
+                                    break;
+                                }
+
+                            max_presets = apreset.count;
+                            rd_presets[jlData.tot_presets++] = apreset;
+                        }
+                    }
+                    jlData.pl.num_ticks = jlData.tot_presets;
+
+                    for (int i =0; i < jlData.pl.num_ticks; i++) {
+                        double curtick = rd_presets[i].freqMHz;
+                        double tickpos = (curtick - jlData.fr_start) * jlData.fr_end / (jlData.fr_end - jlData.fr_start);
+
+                        jlData.pl.ticks[i] = (int)tickpos;
+                    }
+                }
+
+
+                if (!jlData.preset_stat) {
+                    doJl2k(JL_PRESET_STAT, &jlData);
+                }
+
+                doJl2k(JL_GET_CUR_FREQ, &jlData);
+
+            }
         }
 
         Uint64 now = SDL_GetTicks64();
@@ -2975,7 +3051,7 @@ static int doMedia2k(sdl2_app *sdlApp)
             sdlApp->conf->last_watchdog_tick = now; // Reset the timer to the current time
         }
 
-        SDL_Delay(100);
+        SDL_Delay(200);
 
     }
 

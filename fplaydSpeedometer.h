@@ -93,7 +93,7 @@ typedef struct
     SDL_atomic_t active;
     int paused;
     int track_no[MAX_PL_FILES];
-    int s_duration;
+    double s_duration;
     char **files;
     char **titles;
     char *path;
